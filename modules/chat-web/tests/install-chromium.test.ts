@@ -153,8 +153,10 @@ describe("installChromium", () => {
     fake.exit(0);
 
     const result = await promise;
-    expect(spawnedWith?.command).toBe("npx");
-    expect(spawnedWith?.args).toEqual(["--yes", "playwright", "install", "chromium"]);
+    // Must use the bundled Playwright, not whatever `npx playwright` finds in cwd.
+    expect(spawnedWith?.command).toBe(process.execPath);
+    expect(spawnedWith?.args[0]).toMatch(/[\\/]node_modules[\\/]playwright[\\/]cli\.js$/);
+    expect(spawnedWith?.args.slice(1)).toEqual(["install", "chromium"]);
     expect(result.exitCode).toBe(0);
     expect(result.stdoutTail).toContain("Downloading Chromium");
   });

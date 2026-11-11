@@ -292,6 +292,10 @@ class Session {
           }
           throw new RuntimeError("UNCERTAIN", "Client cancelled; provider stop was not confirmed");
         }
+        // An expired session can render the composer before bouncing to sign-in.
+        if (/\/(?:login|auth|signin|sign_in|sign-in)(?:\/|$)/i.test(new URL(page.url()).pathname)) {
+          throw new RuntimeError("AUTH_REQUIRED", "Chat requires login before sending");
+        }
         if (this.decoder.error) throw new RuntimeError(this.decoder.errorCode ?? "PROVIDER_ERROR", this.decoder.error);
         if (this.captureError) throw new RuntimeError("UNCERTAIN", this.captureError);
         const texts = await page.locator(this.config.site.assistant).allTextContents();

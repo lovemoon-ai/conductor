@@ -98,14 +98,17 @@ function connectFrame(value: unknown, flags = 0): Buffer {
   return Buffer.concat([header, body]);
 }
 
-async function startFixture(fixtureOptions: { deepThinkSelector?: string; readiness?: "loading" | "login" } = {}) {
+async function startFixture(fixtureOptions: { deepThinkSelector?: string; readiness?: "loading" | "login" | "expired" } = {}) {
   const requests: { provider: string; message: string; id: string; turn: number; thinking_enabled?: boolean; auth?: string }[] = [];
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url!, "http://localhost");
     if (request.method !== "POST") {
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       const html = fixtureHtml(url.searchParams.get("provider") ?? url.pathname.split("/")[1] ?? "chatgpt");
-      response.end(fixtureOptions.readiness === "loading" ? '<style>textarea,[contenteditable]{display:none!important}</style>' + html : html);
+      // "expired": the composer renders from cached state, then submitting bounces to sign-in.
+      const expired = '<script>addEventListener("click", e => { if (e.target.id === "composer-submit-button") { e.stopImmediatePropagation(); location.replace("/sign_in?provider=deepseek"); } }, true)</script>';
+      response.end(fixtureOptions.readiness === "loading" ? '<style>textarea,[contenteditable]{display:none!important}</style>' + html :
+        fixtureOptions.readiness === "expired" ? expired + html : html);
       return;
     }
     request.setEncoding("utf8");
@@ -217,6 +220,16 @@ describe.skipIf(!existsSync(executable))("runtime with real isolated Chromium wo
     const rejected = await login.client.submit({ conversationId: signedOut.id, requestId: "auth", input: "must not submit" });
     expect(await login.client.wait(rejected.id)).toMatchObject({ status: "failed", errorCode: "AUTH_REQUIRED" });
     expect(login.requests).toHaveLength(0);
+  }, 30_000);
+
+  it("reports AUTH_REQUIRED instead of a deadline when an expired session bounces to sign-in after submit", async () => {
+    const { client, requests } = await startFixture({ readiness: "expired" });
+    const chat = await client.create({ provider: "deepseek" });
+    const started = Date.now();
+    const turn = await client.submit({ conversationId: chat.id, requestId: "expired", input: "hello", timeoutMs: 15_000 });
+    expect(await client.wait(turn.id)).toMatchObject({ errorCode: "AUTH_REQUIRED" });
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(requests).toHaveLength(0);
   }, 30_000);
 
   it("restores credentials with older Playwright without resetting refreshed tokens on reload", async () => {

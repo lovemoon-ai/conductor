@@ -3,6 +3,8 @@ import {
   type ChildProcess,
   type SpawnOptions,
 } from "node:child_process";
+import { createRequire } from "node:module";
+import path from "node:path";
 
 import { defaultLogger, type Logger } from "./logger.js";
 
@@ -48,9 +50,9 @@ export function autoInstallDisabled(env: NodeJS.ProcessEnv = process.env): boole
 
 export interface InstallChromiumOptions {
   logger?: Logger;
-  /** Override the command (mostly for tests). Default: "npx". */
+  /** Override the command (mostly for tests). Default: the current Node binary. */
   command?: string;
-  /** Override the args (mostly for tests). Default: ["--yes", "playwright", "install", "chromium"]. */
+  /** Override the args (mostly for tests). Default: [<bundled playwright>/cli.js, "install", "chromium"]. */
   args?: string[];
   /** Custom spawn function (for tests). Defaults to node:child_process.spawn. */
   spawnFn?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
@@ -72,7 +74,9 @@ export interface InstallChromiumResult {
 }
 
 /**
- * Runs `npx --yes playwright install chromium` to its conclusion.
+ * Runs the bundled Playwright's `install chromium` to its conclusion. We
+ * avoid `npx playwright` because it resolves whichever Playwright the cwd
+ * sees, which may need a different browser revision than the one we launch.
  *
  * Resolves with the exit info on success (exitCode === 0), rejects with
  * an `Error` whose message includes the stderr tail otherwise. We don't
@@ -83,8 +87,12 @@ export interface InstallChromiumResult {
 export function installChromium(
   options: InstallChromiumOptions = {},
 ): Promise<InstallChromiumResult> {
-  const command = options.command ?? "npx";
-  const args = options.args ?? ["--yes", "playwright", "install", "chromium"];
+  const command = options.command ?? process.execPath;
+  const args = options.args ?? [
+    path.join(path.dirname(createRequire(import.meta.url).resolve("playwright/package.json")), "cli.js"),
+    "install",
+    "chromium",
+  ];
   const spawnFn = options.spawnFn ?? (spawn as InstallChromiumOptions["spawnFn"])!;
   const env = options.env ?? process.env;
   const logger = options.logger ?? defaultLogger;
