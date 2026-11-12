@@ -66,6 +66,8 @@ export interface SiteDefinition {
   experimental?: boolean;
   deepThink?: string;
   authenticated?: string;
+  /** A pending question card that replaces the composer; the next message answers it. */
+  askUser?: { card: string; options: string; other: string; submit: string };
 }
 
 export interface WorkerResult {

@@ -214,7 +214,8 @@ class Session {
     const url = new URL(page.url());
     const origin = new URL(this.config.site.homeUrl).origin;
     const match = url.origin === origin ? new RegExp(this.config.site.conversationPath).exec(url.pathname) : null;
-    const input = !!(await this.visible(this.config.site.input));
+    const ask = this.config.site.askUser;
+    const input = !!(await this.visible(this.config.site.input)) || !!(ask && await this.visible(ask.card));
     const authenticated = !this.config.site.authenticated || !!(await this.visible(this.config.site.authenticated));
     const authRequired = /\/(?:login|auth|signin|sign_in|sign-in)(?:\/|$)/i.test(url.pathname) || (input && !authenticated);
     return {
@@ -250,8 +251,10 @@ class Session {
   async send(input: string, timeoutMs: number, notify: (notice: WorkerNotice) => void, options: { deepThink?: boolean } = {}): Promise<WorkerResult> {
     await this.open();
     const page = this.page!;
-    const composer = await this.waitForInput();
-    if (!composer) {
+    const ask = this.config.site.askUser;
+    const asking = !!ask && !!(await this.visible(ask.card));
+    const composer = asking ? undefined : await this.waitForInput();
+    if (!asking && !composer) {
       const { authRequired } = await this.location();
       throw new RuntimeError(authRequired ? "AUTH_REQUIRED" : "PAGE_NOT_READY",
         authRequired ? "Chat requires login before sending" : "Chat page did not become ready; wait for it to finish loading and retry");
@@ -269,13 +272,25 @@ class Session {
     const deadline = Date.now() + timeoutMs;
     try {
       await this.setDeepThink(options.deepThink);
-      await composer.fill(input);
-      if (this.controller.signal.aborted) throw new RuntimeError("CANCELLED", "Cancelled before submission");
-      // Parent records this phase before considering any subsequent failure safe to retry.
-      notify({ type: "submitting" });
-      const send = await this.visible(this.config.site.send);
-      if (send && await send.isEnabled()) await send.click();
-      else await composer.press("Enter");
+      if (asking) {
+        // Answer the pending question card: a bare option number picks it, anything else is "Other".
+        const choice = Number(/^\s*(\d+)\s*$/.exec(input)?.[1] ?? 0);
+        const options = page.locator(ask!.options);
+        const option = choice >= 1 && choice <= await options.count() ? options.nth(choice - 1) : undefined;
+        if (!option) await page.locator(ask!.other).fill(input);
+        if (this.controller.signal.aborted) throw new RuntimeError("CANCELLED", "Cancelled before submission");
+        notify({ type: "submitting" });
+        await option?.click();
+        await page.locator(ask!.submit).click();
+      } else {
+        await composer!.fill(input);
+        if (this.controller.signal.aborted) throw new RuntimeError("CANCELLED", "Cancelled before submission");
+        // Parent records this phase before considering any subsequent failure safe to retry.
+        notify({ type: "submitting" });
+        const send = await this.visible(this.config.site.send);
+        if (send && await send.isEnabled()) await send.click();
+        else await composer!.press("Enter");
+      }
       while (Date.now() < deadline) {
         if (this.controller.signal.aborted) {
           const stop = await this.visible(this.config.site.stop);

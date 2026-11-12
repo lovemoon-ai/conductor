@@ -27,7 +27,8 @@ export const runtimeSites: SiteDefinition[] = [
     assistant: ".segment-assistant .markdown:not(.toolcall-container .markdown):not(.thinking-container .markdown), [data-role=assistant]",
     stop: 'button[aria-label*="stop" i], button[aria-label*="停止"], .stop-button, .send-button-container.stop',
     conversationPath: "/chat/([^/?#]+)", conversationUrl: "https://www.kimi.com/chat/",
-    streamPath: "/(?:api/chat/[^/]+/completion/stream|apiv2/kimi\\.gateway\\.chat\\.v1\\.ChatService/Chat)(?:\\?|$)", format: "kimi", experimental: true,
+    streamPath: "/(?:api/chat/[^/]+/completion/stream|apiv2/kimi\\.gateway\\.chat\\.v1\\.ChatService/(?:Chat|ContinueChat))(?:\\?|$)", format: "kimi", experimental: true,
+    askUser: { card: ".chat-action-ask-user .ask-user", options: ".chat-action-ask-user .select-item", other: ".chat-action-ask-user .additional-input input", submit: ".chat-action-ask-user .next-btn" },
   },
   {
     name: "claude", homeUrl: "https://claude.ai/new",
