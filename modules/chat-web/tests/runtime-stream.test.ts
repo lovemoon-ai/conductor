@@ -69,6 +69,22 @@ describe("Kimi Connect JSON decoding", () => {
     expect(decoder.source).toBe("connect");
   });
 
+  it("completes with the ask_user question when Agent mode pauses for input", () => {
+    // Frame shapes captured from kimi.com: the stream stays open after the interrupt until answered.
+    const decoder = new ChatStreamDecoder("kimi");
+    const args = JSON.stringify({ questions: [{ type: "single", question: "你想查哪个城市的今天天气？", options: [{ option: "北京" }, { option: "上海" }] }] });
+    for (const value of [
+      { op: "set", mask: "message", message: { id: "assistant", role: "assistant", status: "MESSAGE_STATUS_GENERATING" } },
+      { op: "set", block: { id: "4", messageId: "assistant", tool: { toolCallId: "ask_user_0_x", name: "ask_user", status: "STATUS_PENDING" } } },
+      { op: "append", mask: "block.tool.args", block: { id: "4", tool: { args: args.slice(0, 20) } } },
+      { op: "set", mask: "block.tool.args,block.tool.status,block.tool.toolCallId", block: { id: "4", tool: { toolCallId: "ask_user:1", args, status: "STATUS_RUNNING" } } },
+    ]) decoder.pushConnect(connectFrame(value));
+    expect(decoder.complete).toBe(false);
+    decoder.pushConnect(connectFrame({ interaction: { type: "INTERACTION_TYPE_INTERRUPT", interrupt: { toolCallId: "ask_user:1" } } }));
+    expect(decoder.text).toBe("你想查哪个城市的今天天气？\n1. 北京\n2. 上海");
+    expect(decoder.complete).toBe(true);
+  });
+
   it("applies block replacements without duplicating earlier text", () => {
     const decoder = new ChatStreamDecoder("kimi");
     for (const value of [

@@ -15,6 +15,7 @@ export class ChatStreamDecoder {
   private kimiDone = false;
   private kimiMessageId = "";
   private kimiBlocks = new Map<string, string>();
+  private kimiTools = new Map<string, { callId?: string; args: string }>();
   private pending = "";
   private gpt = new ChatGPTSSECollector();
   private fragments = new Map<number, string>();
@@ -82,6 +83,18 @@ export class ChatStreamDecoder {
         ? (this.kimiBlocks.get(key) ?? "") + block.text.content : block.text.content);
       this.text = [...this.kimiBlocks.values()].join("");
     }
+    const tool = block?.tool;
+    if (tool && typeof block.id === "string") {
+      const entry = this.kimiTools.get(block.id) ?? { args: "" };
+      if (typeof tool.toolCallId === "string") entry.callId = tool.toolCallId;
+      if (typeof tool.args === "string") entry.args = value.op === "append" ? entry.args + tool.args : tool.args;
+      this.kimiTools.set(block.id, entry);
+    }
+    // Agent mode's ask_user holds the stream open until answered: the question is this turn's reply.
+    const interrupt = value.interaction?.type === "INTERACTION_TYPE_INTERRUPT" ? value.interaction.interrupt : undefined;
+    const asked = interrupt && [...this.kimiTools.values()].find((entry) => entry.callId === interrupt.toolCallId);
+    const question = asked ? formatAskUser(asked.args) : "";
+    if (question) { this.text = this.text ? this.text + "\n\n" + question : question; this.complete = true; }
     // Kimi can abort fetch after turn done, before the clone receives the Connect trailer.
     // Message completion alone is insufficient: tool rounds can create more messages.
     if (value.done) { this.kimiDone = true; this.complete = !!this.text; }
@@ -176,5 +189,14 @@ export class ChatStreamDecoder {
       if (value.type === "done") this.complete = true;
     }
     if (this.text.length > 1_000_000) throw new Error("Response exceeds limit");
+  }
+}
+
+function formatAskUser(args: string): string {
+  try {
+    const questions: { question?: string; options?: { option?: string }[] }[] = JSON.parse(args).questions ?? [];
+    return questions.map((q) => [q.question ?? "", ...(q.options ?? []).map((o, i) => `${i + 1}. ${o.option ?? ""}`)].join("\n")).join("\n\n");
+  } catch {
+    return "";
   }
 }
