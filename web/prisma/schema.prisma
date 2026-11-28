@@ -389,6 +389,7 @@ model PtySession {
 model Message {
   id              String   @id @default(uuid())
   taskId          String   @map("task_id")
+  pinned          Boolean  @default(false)
   role            String
   content         String
   metadata        String?

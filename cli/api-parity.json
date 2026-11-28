@@ -145,6 +145,8 @@
     "POST /api/tasks/[taskId]/insert": { "cli": "task insert" },
     "POST /api/tasks/[taskId]/interrupt": { "cli": "task interrupt" },
     "PUT /api/tasks/[taskId]/labels": { "cli": "task labels" },
+    "GET /api/tasks/[taskId]/pins": { "cli": "task message-pins" },
+    "PATCH /api/tasks/[taskId]/pins": { "cli": "task message-pin" },
     "GET /api/tasks/[taskId]/messages": { "cli": "task messages" },
     "POST /api/tasks/[taskId]/messages": { "cli": "task send" },
     "PATCH /api/tasks/[taskId]/persistent": { "cli": "task persistent" },

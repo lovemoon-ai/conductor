@@ -1,6 +1,7 @@
 'use client';
 
 import Image from 'next/image';
+import { PinIcon } from './PinnedMessages';
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { Message } from '@/shared/types';
 import { copyToClipboard } from '@/lib/clipboard';
@@ -13,6 +14,9 @@ interface MessageBubbleProps {
   message: Message;
   onResend?: (content: string) => void;
   onSchedule?: (message: Message) => void;
+  onTogglePin?: (message: Message) => void;
+  pinned?: boolean;
+  pinPending?: boolean;
 }
 
 const formatBytes = (value: number) => {
@@ -32,6 +36,9 @@ export const MessageBubble = memo(function MessageBubble({
   message,
   onResend,
   onSchedule,
+  onTogglePin,
+  pinned = false,
+  pinPending = false,
 }: MessageBubbleProps) {
   useLayoutEffect(() => {
     observeReplyTiming(message, 'committed');
@@ -194,6 +201,11 @@ export const MessageBubble = memo(function MessageBubble({
 
   const toolbarActions = (
     <>
+      {onTogglePin ? renderAction('pin', pinned ? 'Unpin' : 'Pin',
+        <button type="button" aria-label={pinned ? 'Unpin message' : 'Pin message'} aria-pressed={pinned}
+          disabled={pinPending || message.id.startsWith('temp-')} className={actionButtonClassName}
+          onClick={() => { onTogglePin(message); setIsToolbarOpen(false); }}><PinIcon /></button>,
+      ) : null}
       {onResend
         ? renderAction(
           'resend',
@@ -312,6 +324,7 @@ export const MessageBubble = memo(function MessageBubble({
       <div className="w-full">
         <div
           ref={rootRef}
+          data-pinned={pinned || undefined}
           className="group/message relative overflow-visible pl-7"
           onPointerEnter={(event) => {
             if (event.pointerType === 'mouse' && !shownMeta && rootRef.current) {
@@ -325,6 +338,7 @@ export const MessageBubble = memo(function MessageBubble({
               {isUser ? <><circle cx="10" cy="6" r="3" /><path d="M4 17v-2a6 6 0 0 1 12 0v2" /></> : <><rect x="3" y="5" width="14" height="12" rx="3" /><path d="M10 2v3M6 10h2m4 0h2M7 14h6" /></>}
             </svg>
           </span>
+          {pinned ? <span title="Pinned message" aria-label="Pinned message" className="absolute left-0 top-7 text-accent"><PinIcon className="size-3.5" /></span> : null}
           {metaSide === 'top' ? metaLine : null}
           <button type="button" aria-label="Message actions" onClick={() => setIsToolbarOpen(true)} className="absolute right-0 top-0 z-10 flex size-7 items-center justify-center rounded-md bg-panel text-muted opacity-70 hover:opacity-100 focus-visible:opacity-100 md:opacity-0 md:group-hover/message:opacity-100">⋯</button>
           <div

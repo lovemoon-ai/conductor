@@ -807,3 +807,25 @@ describe("conductor task send --attach / messages --follow / schedule update", (
     assert.equal(calls.length, 0);
   });
 });
+
+describe("conductor task message pins", () => {
+  it("lists bookmarks", async () => {
+    const { code, out } = await runWithFetch(main, ["message-pins", "t1", "--json"], {
+      "GET /api/tasks/t1/pins": [{ id: "m1", content: "saved" }],
+    });
+    assert.equal(code, 0);
+    assert.equal(JSON.parse(out)[0].id, "m1");
+  });
+  for (const unpin of [false, true]) it(`sets pinned=${!unpin}`, async () => {
+    const { code, calls } = await runWithFetch(main, ["message-pin", "t1", "m1", ...(unpin ? ["--unpin"] : [])], {
+      "PATCH /api/tasks/t1/pins": { messageId: "m1", pinned: !unpin },
+    });
+    assert.equal(code, 0);
+    assert.deepEqual(calls[0].body, { messageId: "m1", pinned: !unpin });
+  });
+  it("previews a pin without writing", async () => {
+    const { code, calls } = await runWithFetch(main, ["message-pin", "t1", "m1", "--dry-run"], {});
+    assert.equal(code, 0);
+    assert.equal(calls.length, 0);
+  });
+});

@@ -838,6 +838,20 @@ export async function main(argvInput = hideBin(process.argv), deps = {}) {
         },
       )
       .command(
+        "message-pins <id>",
+        "List pinned messages in a task",
+        (cmd) => cmd.positional("id", { type: "string", demandOption: true }),
+        run(extra.handleMessagePins),
+      )
+      .command(
+        "message-pin <id> <messageId>",
+        "Pin a message (or --unpin to remove it)",
+        (cmd) => cmd.positional("id", { type: "string", demandOption: true })
+          .positional("messageId", { type: "string", demandOption: true })
+          .option("unpin", { type: "boolean", default: false }),
+        run(extra.handleMessagePin),
+      )
+      .command(
         "messages <id>",
         "Pull a slice of task messages (or --follow to stream new ones)",
         (cmd) => cmd

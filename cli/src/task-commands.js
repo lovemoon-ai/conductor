@@ -817,3 +817,19 @@ export async function handleScheduleUpdate(argv, deps, content, schedule) {
   const next = data?.nextRunAt ?? data?.next_run_at;
   return print(deps, argv, data, `Updated scheduled message ${argv.scheduleId}${next ? `; next run ${next}` : ""}`);
 }
+
+// Message bookmarks, distinct from pinning a task in the sidebar.
+export async function handleMessagePins(argv, deps) {
+  const http = await buildHttp(deps);
+  const data = await http.get(taskPath(argv.id, "pins"));
+  return print(deps, argv, data, data.map((message) => `${message.id} [${message.role}] ${message.content}`).join("\n") || "(no pinned messages)");
+}
+
+export async function handleMessagePin(argv, deps) {
+  const http = await buildHttp(deps);
+  const data = await sendOrPreview(http, argv, deps, "PATCH", taskPath(argv.id, "pins"), {
+    messageId: argv.messageId, pinned: !argv.unpin,
+  });
+  if (argv.dryRun) return EXIT.OK;
+  return print(deps, argv, data, `${argv.unpin ? "Unpinned" : "Pinned"} message ${argv.messageId}`);
+}

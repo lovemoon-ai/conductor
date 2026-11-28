@@ -9,6 +9,8 @@ import { useProjectsStore } from '@/features/projects';
 import { useTasksStore } from '@/features/tasks';
 import { useAuthStore } from '@/features/auth';
 import { useWebSocketStore } from '@/features/realtime';
+import { useMessagePins } from '../use-message-pins';
+import { PinnedMessages } from './PinnedMessages';
 import { MessageBubble } from './MessageBubble';
 import { MessageInput, type MessageInputHandle } from './MessageInput';
 import { ScheduledMessageDialog } from './ScheduledMessageDialog';
@@ -306,6 +308,11 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [showQuestionNav, setShowQuestionNav] = useState(false);
   const [activeQuestion, setActiveQuestion] = useState(0);
+  const messagePins = useMessagePins(taskId);
+  const pinnedIds = useMemo(() => new Set(messagePins.pins.map((pin) => pin.id)), [messagePins.pins]);
+  const [pinJumpId, setPinJumpId] = useState<string | null>(null);
+  const [highlightedPin, setHighlightedPin] = useState<string | null>(null);
+  const [pinJumpError, setPinJumpError] = useState<string | null>(null);
   const [scheduledMessage, setScheduledMessage] = useState<Message | null>(null);
   // RFC 0039 persistent tasks.
   const [expandedRounds, setExpandedRounds] = useState<Set<number>>(() => readStoredExpandedRounds(taskId));
@@ -695,6 +702,46 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
   ]);
 
   useEffect(() => {
+    if (!pinJumpId || isLoading) return;
+    const index = messages.findIndex((message) => message.id === pinJumpId);
+    if (index < 0) {
+      if (!hasMoreBefore || !oldestMessageId) {
+        setPinJumpError('Could not find this message. Please try again.');
+        setPinJumpId(null);
+      } else {
+        void loadOlderMessages().then(() => {
+          if (useChatStore.getState().error) {
+            setPinJumpError('Failed to load this message. Please try again.');
+            setPinJumpId((current) => current === pinJumpId ? null : current);
+          }
+        });
+      }
+      return;
+    }
+    const group = roundGroups.find((round) => index >= round.startIndex && index < round.endIndex);
+    if (collapsedMessageIndices.has(index) && group) {
+      setExpandedRounds((current) => new Set([...current, group.round]));
+      return;
+    }
+    const container = scrollContainerRef.current;
+    const element = container?.querySelector<HTMLElement>(`[data-pin-message-id="${CSS.escape(pinJumpId)}"]`);
+    if (!container || !element) return;
+    const top = clampScrollTop(container, container.scrollTop + element.getBoundingClientRect().top - container.getBoundingClientRect().top - QUESTION_JUMP_TOP_PADDING_PX);
+    lastScrollTopRef.current = top;
+    container.scrollTop = top;
+    persistScrollPosition(top);
+    setShowScrollToBottom(getMaxScrollTop(container) - top > SCROLL_BOTTOM_THRESHOLD_PX);
+    setHighlightedPin(pinJumpId);
+    setPinJumpId(null);
+  }, [pinJumpId, isLoading, messages, hasMoreBefore, oldestMessageId, roundGroups, collapsedMessageIndices, loadOlderMessages, persistScrollPosition]);
+
+  useEffect(() => {
+    if (!highlightedPin) return;
+    const timer = window.setTimeout(() => setHighlightedPin(null), 2500);
+    return () => window.clearTimeout(timer);
+  }, [highlightedPin]);
+
+  useEffect(() => {
     if (isTaskRunning && composerFeedback?.code === 'task_not_ready') {
       dispatchUiState({ type: 'clearTaskNotReadyFeedback' });
     }
@@ -1082,6 +1129,8 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
 
   return (
     <div data-chat-viewport className="compact-chat flex h-full min-w-0 flex-col bg-panel" style={{ '--reading-size': readingSize ? `${readingSize}px` : undefined } as CSSProperties}>
+      {pinJumpId ? <p role="status" className="px-3 py-1 text-xs text-muted">Loading pinned message…</p> : null}
+      {pinJumpError || messagePins.error ? <p role="alert" className="px-3 py-1 text-xs text-muted">{pinJumpError || messagePins.error}</p> : null}
       <div className="relative min-h-0 flex-1">
         <div
           ref={scrollContainerRef}
@@ -1137,6 +1186,7 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
               {messages.map((message, msgIndex) => {
                 const roundGroup = roundGroupByStartIndex.get(msgIndex);
                 const roundCollapsed = collapsedMessageIndices.has(msgIndex);
+                const messageClassName = `${roundGroup ? 'space-y-6' : ''} ${highlightedPin === message.id ? 'rounded-xl ring-2 ring-blue-400' : ''}`;
                 const roundHeader = roundGroup ? (
                   <PersistentRoundHeader
                     // The first loaded round may have started on a page not loaded yet.
@@ -1158,23 +1208,27 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
                   />
                 ) : null;
                 if (roundCollapsed || roundGroup?.divider === message) {
-                  return roundHeader ? <div key={message.id}>{roundHeader}</div> : null;
+                  return roundHeader ? <div key={message.id} data-pin-message-id={message.id} className={messageClassName}>{roundHeader}</div> : null;
                 }
                 const qIdx = userQuestionIndexByMessageIndex.get(msgIndex);
                 const bubble = (
                   <MessageBubble
                     message={message}
+                    pinned={pinnedIds.has(message.id)}
+                    pinPending={messagePins.pending || messagePins.loading}
+                    onTogglePin={messagePins.toggle}
                     onResend={handleResend}
                     onSchedule={handleScheduleMessage}
                   />
                 );
                 if (qIdx == null) {
-                  return <div key={message.id} className={roundHeader ? 'space-y-6' : undefined}>{roundHeader}{bubble}</div>;
+                  return <div key={message.id} data-pin-message-id={message.id} className={messageClassName}>{roundHeader}{bubble}</div>;
                 }
                 return (
                   <div
                     key={message.id}
-                    className={roundHeader ? 'space-y-6' : undefined}
+                    data-pin-message-id={message.id}
+                    className={messageClassName}
                     ref={(el) => {
                       if (el) {
                         questionRefs.current.set(qIdx, el);
@@ -1308,34 +1362,45 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
       </div>
       {chatMenuSlot ? createPortal(
         // Session-wide actions; the message toolbar only acts on its own message.
-        <ReadingSettings>
-          <button type="button" data-menu-item onClick={handleScheduleDraft} className={CHAT_MENU_ITEM_CLASS_NAME}>
-            Schedule
-          </button>
-          {task && (task.taskType ?? 'ai_task') === 'ai_task' ? (
-            <>
-              <button type="button" data-menu-item data-testid="chat-menu-restart" disabled={!restartEnabled} onClick={() => void handleRestart()} className={CHAT_MENU_ITEM_CLASS_NAME}>
-                {restartPending ? 'Restarting…' : 'Restart'}
-              </button>
-              <button type="button" data-menu-item onClick={() => setIsPersistentDialogOpen(true)} className={CHAT_MENU_ITEM_CLASS_NAME}>
-                Next round
-              </button>
-              {SLASH_COMMANDS.map((command) => (
-                <button
-                  key={command}
-                  type="button"
-                  data-menu-item
-                  data-testid={`chat-menu-command-${command.slice(1)}`}
-                  disabled={!isTaskRunning || isRoundIdle || restartPending}
-                  onClick={() => sendSlashCommand(command)}
-                  className={CHAT_MENU_ITEM_CLASS_NAME}
-                >
-                  {command}
+        <>
+          <PinnedMessages pins={messagePins.pins} loading={messagePins.loading} error={messagePins.error}
+            onRefresh={() => void messagePins.refresh()}
+            onJump={(id) => {
+              shouldStickToBottomRef.current = false;
+              forceScrollToBottomRef.current = false;
+              autoLoadUntilFilledRef.current = false;
+              setPinJumpError(null);
+              setPinJumpId(id);
+            }} />
+          <ReadingSettings>
+            <button type="button" data-menu-item onClick={handleScheduleDraft} className={CHAT_MENU_ITEM_CLASS_NAME}>
+              Schedule
+            </button>
+            {task && (task.taskType ?? 'ai_task') === 'ai_task' ? (
+              <>
+                <button type="button" data-menu-item data-testid="chat-menu-restart" disabled={!restartEnabled} onClick={() => void handleRestart()} className={CHAT_MENU_ITEM_CLASS_NAME}>
+                  {restartPending ? 'Restarting…' : 'Restart'}
                 </button>
-              ))}
-            </>
-          ) : null}
-        </ReadingSettings>,
+                <button type="button" data-menu-item onClick={() => setIsPersistentDialogOpen(true)} className={CHAT_MENU_ITEM_CLASS_NAME}>
+                  Next round
+                </button>
+                {SLASH_COMMANDS.map((command) => (
+                  <button
+                    key={command}
+                    type="button"
+                    data-menu-item
+                    data-testid={`chat-menu-command-${command.slice(1)}`}
+                    disabled={!isTaskRunning || isRoundIdle || restartPending}
+                    onClick={() => sendSlashCommand(command)}
+                    className={CHAT_MENU_ITEM_CLASS_NAME}
+                  >
+                    {command}
+                  </button>
+                ))}
+              </>
+            ) : null}
+          </ReadingSettings>
+        </>,
         chatMenuSlot,
       ) : null}
       {task && isPersistentDialogOpen ? (

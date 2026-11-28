@@ -16,6 +16,7 @@ const useRuntimeStoreMock = vi.fn();
 const useTasksStoreMock = vi.fn();
 const useWebSocketStoreMock = vi.fn();
 const useProjectsStoreMock = vi.fn();
+const apiGetMock = vi.fn().mockResolvedValue([]);
 const apiPostMock = vi.fn().mockResolvedValue({ delivered: true });
 const requestTaskRuntimeStatusMock = vi.fn();
 const fetchTaskMock = vi.fn().mockResolvedValue(null);
@@ -33,12 +34,13 @@ const restartTaskMock = vi.fn().mockResolvedValue({
 });
 
 vi.mock('../store', () => ({
-  useChatStore: (selector: (state: ReturnType<typeof useChatStoreMock>) => unknown) => selector(useChatStoreMock()),
+  useChatStore: Object.assign((selector: (state: ReturnType<typeof useChatStoreMock>) => unknown) => selector(useChatStoreMock()), { getState: () => useChatStoreMock() }),
 }));
 
 vi.mock('@/shared/api/client', () => ({
   getApiClient: () => ({
     post: apiPostMock,
+    get: apiGetMock,
   }),
 }));
 
@@ -243,6 +245,7 @@ describe('ChatView', () => {
 
   beforeEach(() => {
     sessionStorage.clear();
+    apiGetMock.mockReset().mockResolvedValue([]);
     fetchMessagesMock.mockClear();
     sendMessageMock.mockClear();
     sendMessageMock.mockResolvedValue(makeMessage('msg-sent-1', 'hello'));
@@ -531,6 +534,49 @@ describe('ChatView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Next round' }));
     expect(screen.getByTestId('persistent-settings-dialog')).toBeInTheDocument();
+  });
+
+  it('expands a collapsed round to reveal a pinned answer', async () => {
+    const message = makeMessage('r1-pin', 'saved from round one');
+    chatState.messagesByTask['task-1'] = [message,
+      makeMessage('r2-start', 'Round 2', { kind: 'persistent_round_start', round: 2 }),
+      makeMessage('r2-answer', 'latest answer')];
+    apiGetMock.mockResolvedValue([message]);
+    renderWithChatMenu(<ChatView taskId="task-1" />);
+    expect(screen.queryByTestId('message-r1-pin')).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: 'Pinned messages (1)' }));
+    fireEvent.click(await screen.findByRole('button', { name: /saved from round one/ }));
+    await waitFor(() => expect(screen.getByTestId('message-r1-pin')).toBeInTheDocument());
+    expect(document.querySelector('[data-pin-message-id="r1-pin"]')).toHaveClass('ring-2');
+  });
+
+  it('jumps to a pinned answer and highlights it', async () => {
+    const message = makeMessage('pin-target', 'saved answer');
+    chatState.messagesByTask['task-1'] = [message, makeMessage('newest', 'recent')];
+    apiGetMock.mockResolvedValue([message]);
+    renderWithChatMenu(<ChatView taskId="task-1" />);
+    await screen.findByRole('button', { name: 'Pinned messages (1)' });
+    fireEvent.click(screen.getByRole('button', { name: 'Pinned messages (1)' }));
+    fireEvent.click(await screen.findByRole('button', { name: /saved answer/ }));
+    await waitFor(() => expect(document.querySelector('[data-pin-message-id="pin-target"]')).toHaveClass('ring-2'));
+  });
+
+  it('loads older pages before jumping to a pinned message', async () => {
+    const message = makeMessage('old-pin', 'old saved answer');
+    chatState.messagesByTask['task-1'] = [makeMessage('recent', 'recent')];
+    chatState.historyStateByTask['task-1'] = { hasMoreBefore: true, oldestMessageId: 'recent' };
+    apiGetMock.mockResolvedValue([message]);
+    const view = renderWithChatMenu(<ChatView taskId="task-1" />);
+    await screen.findByRole('button', { name: 'Pinned messages (1)' });
+    fetchMessagesMock.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Pinned messages (1)' }));
+    fireEvent.click(await screen.findByRole('button', { name: /old saved answer/ }));
+    await waitFor(() => expect(fetchMessagesMock).toHaveBeenCalledWith('task-1', { beforeId: 'recent' }));
+    const headerSlot = screen.getByRole('button', { name: 'Pinned messages (1)' }).parentElement!.parentElement!;
+    chatState.messagesByTask['task-1'] = [message, ...chatState.messagesByTask['task-1']];
+    chatState.historyStateByTask['task-1'] = { hasMoreBefore: false, oldestMessageId: 'old-pin' };
+    view.rerender(<ChatMenuSlotContext.Provider value={headerSlot}><ChatView taskId="task-1" /></ChatMenuSlotContext.Provider>);
+    await waitFor(() => expect(document.querySelector('[data-pin-message-id="old-pin"]')).toHaveClass('ring-2'));
   });
 
   it('renders no chat menu when no header slot frames the chat', () => {
