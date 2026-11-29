@@ -508,6 +508,8 @@ describe("/api/tasks/[taskId]/messages", () => {
     expect(response.status).toBe(200);
     expect(data.pagination).toEqual({
       has_more_before: true,
+      has_more_after: false,
+      newest_message_id: "msg-4",
       oldest_message_id: "msg-3",
       page_size: 2,
     });
@@ -807,9 +809,73 @@ describe("/api/tasks/[taskId]/messages", () => {
     );
     expect(data.pagination).toEqual({
       has_more_before: false,
+      has_more_after: true,
+      newest_message_id: "msg-2",
       oldest_message_id: "msg-1",
       page_size: 2,
     });
     expect(data.messages.map((message: { id: string }) => message.id)).toEqual(["msg-1", "msg-2"]);
+  });
+});
+
+describe('bounded message context', () => {
+  const params = { params: Promise.resolve({ taskId: 't1' }) };
+  const target = { id: 'm50', taskId: 't1', role: 'sdk', content: 'target', createdAt: new Date('2026-01-01') };
+  const read = (query: string) => GET(createMockRequest({ url: `http://localhost/api/tasks/t1/messages?${query}` }), params);
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getActiveSubscriptionUser).mockResolvedValue({ id: 'u1' } as any);
+    vi.mocked(db.task.findFirst).mockResolvedValue({ id: 't1' } as any);
+    vi.mocked(db.message.findFirst).mockResolvedValue(target as any);
+  });
+  it('fetches a bounded context in two queries regardless of history size', async () => {
+    vi.mocked(db.message.findMany).mockResolvedValueOnce([{ ...target, id: 'm49' }, { ...target, id: 'm48' }] as any)
+      .mockResolvedValueOnce([{ ...target, id: 'm51' }, { ...target, id: 'm52' }] as any);
+    const response = await read('around_id=m50&limit=3');
+    const data = await response.json();
+    expect(data.messages.map((m: any) => m.id)).toEqual(['m49', 'm50', 'm51']);
+    expect(data.pagination).toMatchObject({ has_more_before: true, has_more_after: true, oldest_message_id: 'm49', newest_message_id: 'm51' });
+    expect(db.message.findMany).toHaveBeenCalledTimes(2);
+    expect(db.message.findMany).toHaveBeenNthCalledWith(1, {
+      where: { taskId: 't1', OR: [{ createdAt: { lt: target.createdAt } }, { createdAt: target.createdAt, id: { lt: 'm50' } }] },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 2,
+    });
+    expect(db.message.findMany).toHaveBeenNthCalledWith(2, {
+      where: { taskId: 't1', OR: [{ createdAt: { gt: target.createdAt } }, { createdAt: target.createdAt, id: { gt: 'm50' } }] },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: 2,
+    });
+  });
+  it('supports a single-message context and correct boundary flags', async () => {
+    vi.mocked(db.message.findMany).mockResolvedValue([]);
+    const data = await (await read('around_id=m50&limit=1')).json();
+    expect(data.messages.map((m: any) => m.id)).toEqual(['m50']);
+    expect(data.pagination.has_more_before).toBe(false);
+    expect(data.pagination.has_more_after).toBe(false);
+  });
+  it('returns the next page in chronological order', async () => {
+    vi.mocked(db.message.findMany).mockResolvedValue([{ ...target, id: 'm51' }, { ...target, id: 'm52' }, { ...target, id: 'm53' }] as any);
+    const data = await (await read('after_id=m50&limit=2')).json();
+    expect(data.messages.map((m: any) => m.id)).toEqual(['m51', 'm52']);
+    expect(data.pagination.has_more_after).toBe(true);
+    expect(db.message.findMany).toHaveBeenCalledWith({
+      where: { taskId: 't1', OR: [{ createdAt: { gt: target.createdAt } }, { createdAt: target.createdAt, id: { gt: 'm50' } }] },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: 3,
+    });
+  });
+  it('rejects missing or foreign target ids without reading neighbors', async () => {
+    vi.mocked(db.message.findFirst).mockResolvedValue(null);
+    expect((await read('around_id=foreign')).status).toBe(404);
+    expect(db.message.findFirst).toHaveBeenCalledWith({ where: { id: 'foreign', taskId: 't1' } });
+    expect(db.message.findMany).not.toHaveBeenCalled();
+  });
+  it('checks task ownership before looking up the target', async () => {
+    vi.mocked(db.task.findFirst).mockResolvedValue(null);
+    expect((await read('around_id=m50')).status).toBe(404);
+    expect(db.message.findFirst).not.toHaveBeenCalled();
+  });
+  it('rejects conflicting cursors', async () => {
+    expect((await read('around_id=m50&before_id=m1')).status).toBe(400);
+    expect((await read('after_id=m50&before_id=m1')).status).toBe(400);
+    expect(db.message.findMany).not.toHaveBeenCalled();
   });
 });

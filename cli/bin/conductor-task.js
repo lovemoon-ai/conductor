@@ -576,6 +576,7 @@ async function handleInsert(argv, deps) {
 }
 
 async function handleMessages(argv, deps) {
+  if (argv.around || argv.after) return extra.handleMessageContext(argv, deps);
   const apis = await buildApis(deps);
   const list = await apis.tasks.listTaskMessages(argv.id, {
     limit: argv.limit ? Number(argv.limit) : undefined,
@@ -858,6 +859,8 @@ export async function main(argvInput = hideBin(process.argv), deps = {}) {
           .positional("id", { type: "string", demandOption: true })
           .option("limit", { type: "number" })
           .option("before", { type: "string", describe: "Cursor: message id to paginate before" })
+          .option("around", { type: "string", describe: "Read a bounded page around this message id" })
+          .option("after", { type: "string", describe: "Read the page after this message id" })
           .option("follow", { alias: "f", type: "boolean", default: false, describe: "Keep polling and print new messages" })
           .option("interval", { type: "number", default: 2, describe: "With --follow: poll interval in seconds" })
           .option("until-idle", { type: "boolean", default: false, describe: "With --follow: stop once the task is no longer running" }),

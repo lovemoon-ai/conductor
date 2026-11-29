@@ -9,6 +9,7 @@ import { useProjectsStore } from '@/features/projects';
 import { useTasksStore } from '@/features/tasks';
 import { useAuthStore } from '@/features/auth';
 import { useWebSocketStore } from '@/features/realtime';
+import { useMessageContext } from '../use-message-context';
 import { useMessagePins } from '../use-message-pins';
 import { PinnedMessages } from './PinnedMessages';
 import { MessageBubble } from './MessageBubble';
@@ -282,9 +283,14 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
   const forceScrollToBottomRef = useRef(false);
   const previousWebSocketStatusRef = useRef<'connected' | 'connecting' | 'disconnected' | null>(null);
   const messageInputRef = useRef<MessageInputHandle>(null);
-  const messages = useChatStore((state) => state.messagesByTask[taskId] ?? EMPTY_MESSAGES);
+  const liveMessages = useChatStore((state) => state.messagesByTask[taskId] ?? EMPTY_MESSAGES);
   const historyState = useChatStore((state) => state.historyStateByTask[taskId]);
-  const isLoading = useChatStore((state) => state.loadingTasks.has(taskId));
+  const liveIsLoading = useChatStore((state) => state.loadingTasks.has(taskId));
+  const messageContext = useMessageContext(taskId);
+  const historyBrowsingRef = useRef(false);
+  useLayoutEffect(() => { historyBrowsingRef.current = Boolean(messageContext.window); }, [messageContext.window]);
+  const messages = messageContext.window?.messages ?? liveMessages;
+  const isLoading = messageContext.loading || (!messageContext.window && liveIsLoading);
   const fetchMessages = useChatStore((state) => state.fetchMessages);
   const sendMessage = useChatStore((state) => state.sendMessage);
   const uploadAttachments = useChatStore((state) => state.uploadAttachments);
@@ -365,8 +371,8 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
       task?.status === 'unknown'),
   );
   const roundEndMessageId = persistentState?.roundEndMessageId ?? null;
-  const hasMoreBefore = historyState?.hasMoreBefore ?? false;
-  const oldestMessageId = historyState?.oldestMessageId ?? null;
+  const hasMoreBefore = messageContext.window?.pagination.has_more_before ?? historyState?.hasMoreBefore ?? false;
+  const oldestMessageId = messageContext.window?.pagination.oldest_message_id ?? historyState?.oldestMessageId ?? null;
   const runtimeReplyTo =
     runtimeReplyInProgress && typeof runtimeReplyToRaw === 'string' ? runtimeReplyToRaw.trim() : '';
   // The AI is still answering the end-of-round summary request (no reply yet, or
@@ -376,27 +382,27 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
     roundEndMessageId &&
     task?.status === 'running' &&
     (runtimeReplyTo === roundEndMessageId ||
-      !messages.some((message) => message.role !== 'user' && message.metadata?.reply_to === roundEndMessageId)),
+      !liveMessages.some((message) => message.role !== 'user' && message.metadata?.reply_to === roundEndMessageId)),
   );
   // The latest message is a `/stop` fire has not confirmed yet; another would only queue a second confirmation.
   const stopUnanswered = useMemo(() => {
-    const lastUser = [...messages].reverse().find((message) => message.role === 'user');
+    const lastUser = [...liveMessages].reverse().find((message) => message.role === 'user');
     return Boolean(
       lastUser &&
       isStopCommand(lastUser.content) &&
-      !messages.some((message) => message.role !== 'user' && getMessageReplyTarget(message) === lastUser.id),
+      !liveMessages.some((message) => message.role !== 'user' && getMessageReplyTarget(message) === lastUser.id),
     );
-  }, [messages]);
+  }, [liveMessages]);
   const interruptedReplyTargets = useMemo(() => {
     const targets = new Set<string>();
-    messages.forEach((message) => {
+    liveMessages.forEach((message) => {
       const target = getMessageReplyTarget(message);
       if (target && isInterruptConfirmationMessage(message, target)) {
         targets.add(target);
       }
     });
     return targets;
-  }, [messages]);
+  }, [liveMessages]);
   const fallbackInterruptReplyTo = useMemo(() => {
     if (!uiState.latestSentReplyTo) {
       return '';
@@ -453,11 +459,13 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
     const nextScrollTop = typeof scrollTop === 'number'
       ? clampScrollTop(container, scrollTop)
       : clampScrollTop(container, container.scrollTop);
-    const stickToBottom = isNearBottom(container);
+    const stickToBottom = !historyBrowsingRef.current && isNearBottom(container);
     const canScroll = getMaxScrollTop(container) > SCROLL_TO_BOTTOM_BUTTON_MIN_OVERFLOW_PX;
 
     shouldStickToBottomRef.current = stickToBottom;
     setShowScrollToBottom(canScroll && !stickToBottom);
+    // History offsets belong to a separate window; restoring them into the live tail would land on unrelated content.
+    if (historyBrowsingRef.current) return;
     const state = { scrollTop: nextScrollTop, stickToBottom };
     pendingScrollWriteRef.current = () => writeStoredScrollState(taskId, state);
     if (deferWrite) {
@@ -471,6 +479,18 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
   }, [flushScrollWrite, taskId]);
 
   const scrollToBottom = useCallback(() => {
+    if (messageContext.loading) {
+      messageContext.cancel();
+      setPinJumpId(null);
+    }
+    if (messageContext.window) {
+      messageContext.close();
+      shouldRestoreScrollRef.current = true;
+      pendingRestoreScrollStateRef.current = null;
+      pendingPrependAnchorRef.current = null;
+      setPinJumpId(null);
+      return;
+    }
     const container = scrollContainerRef.current;
     if (!container) {
       return;
@@ -494,7 +514,7 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
       scrollTop: nextScrollTop,
       stickToBottom: true,
     });
-  }, [taskId]);
+  }, [taskId, messageContext.window, messageContext.loading, messageContext.close, messageContext.cancel]);
 
   const handleJumpToQuestion = useCallback((questionIndex: number) => {
     const el = questionRefs.current.get(questionIndex);
@@ -535,8 +555,9 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
         previousScrollTop: container.scrollTop,
       };
     }
-    await fetchMessages(taskId, { beforeId: oldestMessageId });
-  }, [fetchMessages, isLoading, oldestMessageId, taskId]);
+    if (messageContext.window) await messageContext.older();
+    else await fetchMessages(taskId, { beforeId: oldestMessageId });
+  }, [fetchMessages, isLoading, oldestMessageId, taskId, messageContext.window, messageContext.older]);
 
   const maybeContinueAutoLoadUntilFilled = useCallback(() => {
     const container = scrollContainerRef.current;
@@ -564,11 +585,11 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
   }, [fetchMessages, taskId]);
 
   useEffect(() => {
-    if (idleNoticeCheckedRef.current || isLoading || messages.length === 0) {
+    if (idleNoticeCheckedRef.current || liveIsLoading || liveMessages.length === 0) {
       return;
     }
     idleNoticeCheckedRef.current = true;
-    const lastMessage = messages[messages.length - 1];
+    const lastMessage = liveMessages[liveMessages.length - 1];
     const now = Date.now();
     if (
       lastMessage.role !== 'user' &&
@@ -577,7 +598,7 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
     ) {
       setIdleNotice({ messageId: lastMessage.id, ago: formatRelativeTime(lastMessage.createdAt ?? null, now) });
     }
-  }, [isLoading, messages, runtimeReplyInProgress]);
+  }, [liveIsLoading, liveMessages, runtimeReplyInProgress]);
 
   useLayoutEffect(() => {
     if (idleNotice && shouldStickToBottomRef.current) {
@@ -637,7 +658,7 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
       return;
     }
 
-    if (pendingPrependAnchorRef.current) {
+    if (pendingPrependAnchorRef.current && !isLoading) {
       const { previousScrollHeight, previousScrollTop } = pendingPrependAnchorRef.current;
       const delta = container.scrollHeight - previousScrollHeight;
       const nextScrollTop = clampScrollTop(container, previousScrollTop + delta);
@@ -705,17 +726,8 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
     if (!pinJumpId || isLoading) return;
     const index = messages.findIndex((message) => message.id === pinJumpId);
     if (index < 0) {
-      if (!hasMoreBefore || !oldestMessageId) {
-        setPinJumpError('Could not find this message. Please try again.');
-        setPinJumpId(null);
-      } else {
-        void loadOlderMessages().then(() => {
-          if (useChatStore.getState().error) {
-            setPinJumpError('Failed to load this message. Please try again.');
-            setPinJumpId((current) => current === pinJumpId ? null : current);
-          }
-        });
-      }
+      setPinJumpError('Could not find this message. Please try again.');
+      setPinJumpId(null);
       return;
     }
     const group = roundGroups.find((round) => index >= round.startIndex && index < round.endIndex);
@@ -733,7 +745,7 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
     setShowScrollToBottom(getMaxScrollTop(container) - top > SCROLL_BOTTOM_THRESHOLD_PX);
     setHighlightedPin(pinJumpId);
     setPinJumpId(null);
-  }, [pinJumpId, isLoading, messages, hasMoreBefore, oldestMessageId, roundGroups, collapsedMessageIndices, loadOlderMessages, persistScrollPosition]);
+  }, [pinJumpId, isLoading, messages, roundGroups, collapsedMessageIndices, persistScrollPosition]);
 
   useEffect(() => {
     if (!highlightedPin) return;
@@ -789,6 +801,7 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
     clearRuntime(taskId);
     forceScrollToBottomRef.current = true;
     try {
+      if (messageContext.window) scrollToBottom();
       await startTaskRound(taskId, { ...input, expectedRound: persistentState?.round ?? 1 });
     } finally {
       setRoundActionPending(false);
@@ -861,6 +874,7 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
       dispatchUiState({ type: 'setComposerFeedback', feedback: null });
       clearRuntime(taskId);
       forceScrollToBottomRef.current = true;
+      if (messageContext.window) scrollToBottom();
       const attachmentIds = files.length ? await uploadAttachments(taskId, files) : [];
       attachmentsUploaded = attachmentIds.length > 0;
       const message = await sendMessage(taskId, {
@@ -897,7 +911,7 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
   };
   const voice = useVoiceConversation({
     taskId,
-    messages,
+    messages: liveMessages,
     replyInProgress: runtimeReplyInProgress,
     userToken,
     // Typed text + speech + attached files go out as one message; put back if not sent.
@@ -1129,8 +1143,9 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
 
   return (
     <div data-chat-viewport className="compact-chat flex h-full min-w-0 flex-col bg-panel" style={{ '--reading-size': readingSize ? `${readingSize}px` : undefined } as CSSProperties}>
+      {messageContext.window ? <div className="flex items-center justify-between border-b border-border px-3 py-1 text-xs text-muted"><span>Viewing message history</span><button type="button" className="rounded px-2 py-1 text-ink hover:bg-border/35" onClick={scrollToBottom}>Back to latest messages</button></div> : null}
       {pinJumpId ? <p role="status" className="px-3 py-1 text-xs text-muted">Loading pinned message…</p> : null}
-      {pinJumpError || messagePins.error ? <p role="alert" className="px-3 py-1 text-xs text-muted">{pinJumpError || messagePins.error}</p> : null}
+      {pinJumpError || messagePins.error || messageContext.error ? <p role="alert" className="px-3 py-1 text-xs text-muted">{pinJumpError || messagePins.error || messageContext.error}</p> : null}
       <div className="relative min-h-0 flex-1">
         <div
           ref={scrollContainerRef}
@@ -1242,7 +1257,8 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
                   </div>
                 );
               })}
-              {idleNotice && !runtimeReplyInProgress && messages[messages.length - 1]?.id === idleNotice.messageId ? (
+              {messageContext.window?.pagination.has_more_after ? <div className="flex justify-center py-2 text-xs text-muted"><button type="button" disabled={messageContext.loading} className="rounded-full border border-border px-3 py-1.5" onClick={() => void messageContext.newer()}>{messageContext.loading ? 'Loading…' : 'Load newer messages'}</button></div> : null}
+              {!messageContext.window && idleNotice && !runtimeReplyInProgress && messages[messages.length - 1]?.id === idleNotice.messageId ? (
                 <p data-testid="chat-idle-notice" className="py-1 text-center text-xs text-muted">
                   Last message: {idleNotice.ago} — the prompt cache has likely expired.
                 </p>
@@ -1261,7 +1277,7 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
           // the "scroll to latest" button below.
           className="absolute right-4"
         />
-        {showScrollToBottom ? (
+        {showScrollToBottom || messageContext.window ? (
           <button
             type="button"
             onClick={scrollToBottom}
@@ -1369,7 +1385,13 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
               shouldStickToBottomRef.current = false;
               forceScrollToBottomRef.current = false;
               autoLoadUntilFilledRef.current = false;
+              pendingPrependAnchorRef.current = null;
               setPinJumpError(null);
+              messageContext.cancel();
+              if (!messages.some((message) => message.id === id)) {
+                if (liveMessages.some((message) => message.id === id)) messageContext.close();
+                else void messageContext.open(id);
+              }
               setPinJumpId(id);
             }} />
           <ReadingSettings>

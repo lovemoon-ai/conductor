@@ -561,22 +561,109 @@ describe('ChatView', () => {
     await waitFor(() => expect(document.querySelector('[data-pin-message-id="pin-target"]')).toHaveClass('ring-2'));
   });
 
-  it('loads older pages before jumping to a pinned message', async () => {
+  it('loads one bounded context for a pin ten thousand messages back and returns to the live tail', async () => {
     const message = makeMessage('old-pin', 'old saved answer');
-    chatState.messagesByTask['task-1'] = [makeMessage('recent', 'recent')];
+    const latest = makeMessage('recent', 'recent');
+    chatState.messagesByTask['task-1'] = [latest];
     chatState.historyStateByTask['task-1'] = { hasMoreBefore: true, oldestMessageId: 'recent' };
+    apiGetMock.mockImplementation((path: string) => Promise.resolve(path.endsWith('/pins') ? [message] : {
+      messages: [message], pagination: { has_more_before: true, has_more_after: true, oldest_message_id: 'old-pin', newest_message_id: 'old-pin' },
+    }));
+    const view = renderWithChatMenu(<ChatView taskId="task-1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Pinned messages (1)' }));
+    fetchMessagesMock.mockClear();
+    fireEvent.click(await screen.findByRole('button', { name: /old saved answer/ }));
+    await waitFor(() => expect(document.querySelector('[data-pin-message-id="old-pin"]')).toHaveClass('ring-2'));
+    expect(apiGetMock.mock.calls.filter(([path]) => path.includes('/messages?'))).toEqual([
+      ['/tasks/task-1/messages?pagination=1&limit=50&around_id=old-pin'],
+    ]);
+    expect(fetchMessagesMock).not.toHaveBeenCalled();
+    expect(chatState.messagesByTask['task-1']).toEqual([latest]);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to latest messages' }));
+    expect(screen.getByTestId('message-recent')).toBeInTheDocument();
+    expect(screen.queryByTestId('message-old-pin')).toBeNull();
+    expect(chatState.historyStateByTask['task-1'].oldestMessageId).toBe('recent');
+  });
+
+  it('scrolls the viewport to the actual pinned message position and persists it', async () => {
+    const message = makeMessage('pin-target', 'saved answer');
+    chatState.messagesByTask['task-1'] = [message, makeMessage('newest', 'recent')];
     apiGetMock.mockResolvedValue([message]);
     const view = renderWithChatMenu(<ChatView taskId="task-1" />);
-    await screen.findByRole('button', { name: 'Pinned messages (1)' });
-    fetchMessagesMock.mockClear();
+    const container = view.container.querySelector('.webapp-scrollbar') as HTMLDivElement;
+    const metrics = mockScrollMetrics(container, { clientHeight: 400, scrollHeight: 2400, scrollTop: 900 });
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue({ top: 100 } as DOMRect);
+    const target = document.querySelector('[data-pin-message-id="pin-target"]')!;
+    vi.spyOn(target, 'getBoundingClientRect').mockImplementation(() => ({ top: 100 + 600 - metrics.getScrollTop() } as DOMRect));
+    fireEvent.click(await screen.findByRole('button', { name: 'Pinned messages (1)' }));
+    fireEvent.click(await screen.findByRole('button', { name: /saved answer/ }));
+    await waitFor(() => expect(metrics.getScrollTop()).toBe(588));
+    expect(JSON.parse(sessionStorage.getItem('conductor-task-scroll:task-1')!)).toMatchObject({ scrollTop: 588, stickToBottom: false });
+    expect(screen.getByTestId('scroll-to-bottom')).toBeInTheDocument();
+  });
+
+  it('keeps history paging anchored and preserves the live scroll position', async () => {
+    const message = makeMessage('old-pin', 'old saved answer');
+    chatState.messagesByTask['task-1'] = [makeMessage('recent')];
+    apiGetMock.mockImplementation((path: string) => Promise.resolve(path.endsWith('/pins') ? [message] : {
+      messages: path.includes('before_id=') ? [makeMessage('older')] : [message],
+      pagination: { has_more_before: !path.includes('before_id='), has_more_after: true, oldest_message_id: path.includes('before_id=') ? 'older' : 'old-pin', newest_message_id: 'old-pin' },
+    }));
+    const view = renderWithChatMenu(<ChatView taskId="task-1" />);
+    const container = view.container.querySelector('.webapp-scrollbar') as HTMLDivElement;
+    const metrics = mockScrollMetrics(container, { clientHeight: 400, scrollHeight: 1000, scrollTop: 100 });
+    fireEvent.scroll(container);
+    fireEvent.click(await screen.findByRole('button', { name: 'Pinned messages (1)' }));
+    fireEvent.click(await screen.findByRole('button', { name: /old saved answer/ }));
+    await screen.findByTestId('message-old-pin');
+    const storedLivePosition = sessionStorage.getItem('conductor-task-scroll:task-1');
+    Object.defineProperty(container, 'scrollHeight', { configurable: true, get: () => container.querySelectorAll('[data-pin-message-id]').length * 1000 });
+    metrics.setScrollTop(100);
+    fireEvent.scroll(container);
+    fireEvent.click(screen.getByRole('button', { name: 'Scroll to top to load older messages' }));
+    await screen.findByTestId('message-older');
+    expect(metrics.getScrollTop()).toBe(1100);
+    expect(sessionStorage.getItem('conductor-task-scroll:task-1')).toBe(storedLivePosition);
+    expect(screen.getByRole('button', { name: 'Back to latest messages' })).toBeInTheDocument();
+  });
+
+  it('loads newer history at its bottom without returning to the live tail', async () => {
+    const message = makeMessage('old-pin', 'old saved answer');
+    chatState.messagesByTask['task-1'] = [makeMessage('recent')];
+    apiGetMock.mockImplementation((path: string) => Promise.resolve(path.endsWith('/pins') ? [message] : {
+      messages: path.includes('after_id=') ? [makeMessage('next-in-history')] : [message],
+      pagination: { has_more_before: true, has_more_after: !path.includes('after_id='), oldest_message_id: 'old-pin', newest_message_id: path.includes('after_id=') ? 'next-in-history' : 'old-pin' },
+    }));
+    const view = renderWithChatMenu(<ChatView taskId="task-1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Pinned messages (1)' }));
+    fireEvent.click(await screen.findByRole('button', { name: /old saved answer/ }));
+    await screen.findByTestId('message-old-pin');
+    const container = view.container.querySelector('.webapp-scrollbar') as HTMLDivElement;
+    mockScrollMetrics(container, { clientHeight: 400, scrollHeight: 1000, scrollTop: 600 });
+    fireEvent.scroll(container);
+    fireEvent.click(screen.getByRole('button', { name: 'Load newer messages' }));
+    await screen.findByTestId('message-next-in-history');
+    expect(screen.getByTestId('message-old-pin')).toBeInTheDocument();
+    expect(screen.queryByTestId('message-recent')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Back to latest messages' })).toBeInTheDocument();
+  });
+
+  it('shows a failed context read and permits retry without walking history', async () => {
+    const message = makeMessage('old-pin', 'old saved answer');
+    chatState.messagesByTask['task-1'] = [makeMessage('recent')];
+    let fail = true;
+    apiGetMock.mockImplementation((path: string) => path.endsWith('/pins') ? Promise.resolve([message]) : fail ? Promise.reject(new Error('offline')) : Promise.resolve({
+      messages: [message], pagination: { has_more_before: false, has_more_after: true, oldest_message_id: message.id, newest_message_id: message.id },
+    }));
+    renderWithChatMenu(<ChatView taskId="task-1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Pinned messages (1)' }));
+    fireEvent.click(await screen.findByRole('button', { name: /old saved answer/ }));
+    await screen.findByRole('alert');
+    expect(screen.queryByText('Loading pinned message…')).toBeNull();
+    fail = false;
     fireEvent.click(screen.getByRole('button', { name: 'Pinned messages (1)' }));
     fireEvent.click(await screen.findByRole('button', { name: /old saved answer/ }));
-    await waitFor(() => expect(fetchMessagesMock).toHaveBeenCalledWith('task-1', { beforeId: 'recent' }));
-    const headerSlot = screen.getByRole('button', { name: 'Pinned messages (1)' }).parentElement!.parentElement!;
-    chatState.messagesByTask['task-1'] = [message, ...chatState.messagesByTask['task-1']];
-    chatState.historyStateByTask['task-1'] = { hasMoreBefore: false, oldestMessageId: 'old-pin' };
-    view.rerender(<ChatMenuSlotContext.Provider value={headerSlot}><ChatView taskId="task-1" /></ChatMenuSlotContext.Provider>);
-    await waitFor(() => expect(document.querySelector('[data-pin-message-id="old-pin"]')).toHaveClass('ring-2'));
+    await waitFor(() => expect(screen.getByTestId('message-old-pin')).toBeInTheDocument());
   });
 
   it('renders no chat menu when no header slot frames the chat', () => {

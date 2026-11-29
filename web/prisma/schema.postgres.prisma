@@ -345,6 +345,7 @@ model Message {
   attachments TaskAttachment[]
 
   @@index([taskId])
+  @@index([taskId, createdAt, id])
   @@index([clientMessageId])
   @@map("messages")
 }

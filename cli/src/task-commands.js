@@ -827,9 +827,21 @@ export async function handleMessagePins(argv, deps) {
 
 export async function handleMessagePin(argv, deps) {
   const http = await buildHttp(deps);
-  const data = await sendOrPreview(http, argv, deps, "PATCH", taskPath(argv.id, "pins"), {
+  const { data, dryRun } = await sendOrPreview(http, argv, deps, "PATCH", taskPath(argv.id, "pins"), {
     messageId: argv.messageId, pinned: !argv.unpin,
   });
-  if (argv.dryRun) return EXIT.OK;
+  if (dryRun) return EXIT.OK;
   return print(deps, argv, data, `${argv.unpin ? "Unpinned" : "Pinned"} message ${argv.messageId}`);
+}
+
+export async function handleMessageContext(argv, deps) {
+  if ([argv.around, argv.after, argv.before].filter(Boolean).length > 1 || argv.follow) {
+    throw argsError("Use one of --around, --after, or --before; --around/--after cannot be combined with --follow");
+  }
+  const http = await buildHttp(deps);
+  const data = await http.get(taskPath(argv.id, "messages"), { query: {
+    pagination: "1", limit: argv.limit,
+    ...(argv.around ? { around_id: argv.around } : { after_id: argv.after }),
+  } });
+  return print(deps, argv, data, data.messages.map((message) => `[${message.role}] ${message.content}`).join("\n"));
 }

@@ -823,9 +823,33 @@ describe("conductor task message pins", () => {
     assert.equal(code, 0);
     assert.deepEqual(calls[0].body, { messageId: "m1", pinned: !unpin });
   });
+  it("prints the pin response directly in JSON mode", async () => {
+    const { code, out } = await runWithFetch(main, ["message-pin", "t1", "m1", "--json"], {
+      "PATCH /api/tasks/t1/pins": { messageId: "m1", pinned: true },
+    });
+    assert.equal(code, 0);
+    assert.deepEqual(JSON.parse(out), { messageId: "m1", pinned: true });
+  });
   it("previews a pin without writing", async () => {
     const { code, calls } = await runWithFetch(main, ["message-pin", "t1", "m1", "--dry-run"], {});
     assert.equal(code, 0);
+    assert.equal(calls.length, 0);
+  });
+});
+
+describe("message context reads", () => {
+  for (const flag of ["around", "after"]) it(`reads --${flag} with a bounded request`, async () => {
+    const { code, calls, out, err } = await runWithFetch(main, ["messages", "t1", `--${flag}`, "m1", "--limit", "30", "--json"], {
+      "GET /api/tasks/t1/messages": { messages: [{ id: "m1" }], pagination: {} },
+    });
+    assert.equal(code, 0, err);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].query, { pagination: "1", limit: "30", [`${flag}_id`]: "m1" });
+    assert.equal(JSON.parse(out).messages[0].id, "m1");
+  });
+  it("rejects conflicting flags", async () => {
+    const { code, calls } = await runWithFetch(main, ["messages", "t1", "--around", "m1", "--follow"], {});
+    assert.equal(code, 2);
     assert.equal(calls.length, 0);
   });
 });

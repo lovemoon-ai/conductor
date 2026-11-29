@@ -79,10 +79,44 @@ export async function GET(
 
   const { searchParams } = new URL(request.url);
   const beforeId = searchParams.get("before_id");
+  const afterId = searchParams.get("after_id");
+  const aroundId = searchParams.get("around_id");
+  if ([beforeId, afterId, aroundId].filter(Boolean).length > 1) {
+    return NextResponse.json({ error: "Use only one message cursor" }, { status: 400 });
+  }
   const pageSize = parsePageSize(searchParams.get("limit"));
   const paginated = shouldReturnPaginatedShape(searchParams.get("pagination"));
 
-  if (!paginated) {
+  // A bounded window makes bookmarks independent of the distance from the latest page.
+  if (aroundId) {
+    const target = await db.message.findFirst({ where: { id: aroundId, taskId } });
+    if (!target) return NextResponse.json({ error: "Message not found" }, { status: 404 });
+    const beforeCount = Math.floor((pageSize - 1) / 2);
+    const afterCount = pageSize - 1 - beforeCount;
+    const [before, after] = await Promise.all([
+      db.message.findMany({
+        where: { taskId, OR: [{ createdAt: { lt: target.createdAt } }, { createdAt: target.createdAt, id: { lt: target.id } }] },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: beforeCount + 1,
+      }),
+      db.message.findMany({
+        where: { taskId, OR: [{ createdAt: { gt: target.createdAt } }, { createdAt: target.createdAt, id: { gt: target.id } }] },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: afterCount + 1,
+      }),
+    ]);
+    const page = [...before.slice(0, beforeCount).reverse(), target, ...after.slice(0, afterCount)];
+    return NextResponse.json({
+      messages: page.map((message) => buildMessageResponse(message)),
+      pagination: {
+        has_more_before: before.length > beforeCount,
+        has_more_after: after.length > afterCount,
+        oldest_message_id: page[0].id,
+        newest_message_id: page[page.length - 1].id,
+        page_size: pageSize,
+      },
+    });
+  }
+
+  if (!paginated && !afterId) {
     const messages = await db.message.findMany({
       where: { taskId },
       orderBy: { createdAt: "asc" },
@@ -93,15 +127,15 @@ export async function GET(
   let cursorFilter:
     | {
         OR: Array<
-          | { createdAt: { lt: Date } }
-          | { createdAt: Date; id: { lt: string } }
+          | { createdAt: { lt?: Date; gt?: Date } }
+          | { createdAt: Date; id: { lt?: string; gt?: string } }
         >;
       }
     | undefined;
 
-  if (beforeId) {
+  if (beforeId || afterId) {
     const cursorMessage = await db.message.findFirst({
-      where: { id: beforeId, taskId },
+      where: { id: (beforeId || afterId)!, taskId },
       select: {
         id: true,
         createdAt: true,
@@ -109,13 +143,13 @@ export async function GET(
     });
 
     if (!cursorMessage) {
-      return NextResponse.json({ error: "invalid_before_id" }, { status: 400 });
+      return NextResponse.json({ error: afterId ? "invalid_after_id" : "invalid_before_id" }, { status: 400 });
     }
 
     cursorFilter = {
       OR: [
-        { createdAt: { lt: cursorMessage.createdAt } },
-        { createdAt: cursorMessage.createdAt, id: { lt: cursorMessage.id } },
+        { createdAt: { [afterId ? "gt" : "lt"]: cursorMessage.createdAt } },
+        { createdAt: cursorMessage.createdAt, id: { [afterId ? "gt" : "lt"]: cursorMessage.id } },
       ],
     };
   }
@@ -125,19 +159,22 @@ export async function GET(
       taskId,
       ...(cursorFilter ?? {}),
     },
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    orderBy: [{ createdAt: afterId ? "asc" : "desc" }, { id: afterId ? "asc" : "desc" }],
     take: pageSize + 1,
   });
 
-  const hasMoreBefore = messages.length > pageSize;
-  const pageMessages = (hasMoreBefore ? messages.slice(0, pageSize) : messages).reverse();
+  const hasMore = messages.length > pageSize;
+  const pageMessages = hasMore ? messages.slice(0, pageSize) : messages;
+  if (!afterId) pageMessages.reverse();
 
   const serializedMessages = pageMessages.map((message) => buildMessageResponse(message));
 
   return NextResponse.json({
     messages: serializedMessages,
     pagination: {
-      has_more_before: hasMoreBefore,
+      has_more_before: afterId ? true : hasMore,
+      has_more_after: afterId ? hasMore : !beforeId ? false : true,
+      newest_message_id: pageMessages[pageMessages.length - 1]?.id ?? null,
       oldest_message_id: pageMessages[0]?.id ?? null,
       page_size: pageSize,
     },
