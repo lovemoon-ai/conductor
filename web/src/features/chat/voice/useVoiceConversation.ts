@@ -377,7 +377,7 @@ export function useVoiceConversation(args: {
       }
       // Created inside the click so browsers allow playback later.
       const player = new PcmStreamPlayer(TTS_SAMPLE_RATE);
-      player.unlock();
+      void player.unlock().catch(() => {});
       player.onIdle = () => maybeFinishTurn();
       playerRef.current = player;
       seenRef.current = new Set(messagesRef.current.map((message) => message.id));

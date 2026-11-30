@@ -15,8 +15,9 @@ export class PcmStreamPlayer {
   }
 
   /** Call from a user gesture (iOS/Safari keep audio suspended otherwise). */
-  unlock() {
-    void this.ctx.resume();
+  async unlock() {
+    await this.ctx.resume();
+    if (this.ctx.state !== 'running') throw new Error('Audio playback was blocked');
   }
 
   /** Freezes the audio clock, and with it every scheduled chunk; `unlock` continues. */

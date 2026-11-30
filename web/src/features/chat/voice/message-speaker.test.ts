@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-const players = vi.hoisted(() => [] as Array<{ pushed: Uint8Array[]; idle: boolean; closed: boolean; suspended: boolean; onIdle: null | (() => void) }>);
+const players = vi.hoisted(() => [] as Array<{ pushed: Uint8Array[]; idle: boolean; closed: boolean; suspended: boolean; blocked: boolean; onIdle: null | (() => void) }>);
 
 vi.mock('./pcm-player', () => ({
   PcmStreamPlayer: class {
@@ -8,11 +8,13 @@ vi.mock('./pcm-player', () => ({
     idle = true;
     closed = false;
     suspended = false;
+    blocked = false;
     onIdle: null | (() => void) = null;
     constructor() {
       players.push(this);
     }
-    unlock() {
+    async unlock() {
+      if (this.blocked) throw new Error('Audio playback was blocked');
       this.suspended = false;
     }
     pause() {
@@ -112,8 +114,54 @@ describe('message speaker', () => {
     expect(useMessageSpeakerStore.getState().status).toBe('paused');
 
     togglePauseMessageSpeech();
-    expect(useMessageSpeakerStore.getState().status).toBe('playing');
+    await vi.waitFor(() => expect(useMessageSpeakerStore.getState().status).toBe('playing'));
     expect(players[0].suspended).toBe(false);
+  });
+
+  it('a pause while loading holds the first chunk back; resuming before audio shows loading', async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    fetchSpy.mockImplementationOnce(async () => {
+      await gate;
+      return new Response(new Uint8Array([1, 2]));
+    });
+    const speaking = speakMessage('m1', '你好。');
+    expect(useMessageSpeakerStore.getState().status).toBe('loading');
+
+    togglePauseMessageSpeech();
+    expect(useMessageSpeakerStore.getState().status).toBe('paused');
+    expect(players[0].suspended).toBe(true);
+
+    togglePauseMessageSpeech();
+    await vi.waitFor(() => expect(useMessageSpeakerStore.getState().status).toBe('loading'));
+    togglePauseMessageSpeech();
+    expect(useMessageSpeakerStore.getState().status).toBe('paused');
+
+    release();
+    await speaking;
+    expect(players[0].pushed).toHaveLength(1);
+    expect(useMessageSpeakerStore.getState().status).toBe('paused');
+    expect(players[0].suspended).toBe(true);
+  });
+
+  it('a pause pressed while a resume is pending wins', async () => {
+    await speakMessage('m1', '你好。');
+    togglePauseMessageSpeech();
+    togglePauseMessageSpeech(); // resume, awaiting the browser
+    togglePauseMessageSpeech(); // pause again before it settles
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(useMessageSpeakerStore.getState().status).toBe('paused');
+    expect(players[0].suspended).toBe(true);
+  });
+
+  it('stays paused and reports it when the browser refuses to resume', async () => {
+    await speakMessage('m1', '你好。');
+    togglePauseMessageSpeech();
+    players[0].blocked = true;
+    togglePauseMessageSpeech();
+    await vi.waitFor(() => expect(useMessageSpeakerStore.getState().error).toBe('Audio playback was blocked'));
+    expect(useMessageSpeakerStore.getState().status).toBe('paused');
+    expect(players[0].suspended).toBe(true);
   });
 
   it('answers Bluetooth / car media keys through the Media Session API', async () => {
@@ -125,14 +173,20 @@ describe('message speaker', () => {
     };
     vi.stubGlobal('navigator', { ...navigator, mediaSession });
     vi.stubGlobal('MediaMetadata', class { constructor(readonly init: unknown) {} });
+    const silents: Array<{ paused: boolean; onpause: null | (() => void) }> = [];
     vi.stubGlobal('Audio', class {
+      constructor() {
+        silents.push(this);
+      }
       loop = false;
       paused = true;
       onpause: null | (() => void) = null;
       async play() { this.paused = false; }
       pause() { this.paused = true; }
     });
+    const createObjectURL = URL.createObjectURL;
     URL.createObjectURL = vi.fn(() => 'blob:silence');
+    onTestFinished(() => { URL.createObjectURL = createObjectURL; });
 
     await speakMessage('m1', '你好。');
     expect(mediaSession.playbackState).toBe('playing');
@@ -143,9 +197,15 @@ describe('message speaker', () => {
     expect(mediaSession.playbackState).toBe('paused');
 
     handlers.get('play')?.();
-    expect(useMessageSpeakerStore.getState().status).toBe('playing');
+    await vi.waitFor(() => expect(useMessageSpeakerStore.getState().status).toBe('playing'));
     expect(players[0].suspended).toBe(false);
     expect(mediaSession.playbackState).toBe('playing');
+
+    // The OS pauses the media element itself (phone call, Bluetooth disconnect).
+    silents[0].paused = true;
+    silents[0].onpause?.();
+    expect(useMessageSpeakerStore.getState().status).toBe('paused');
+    expect(players[0].suspended).toBe(true);
 
     handlers.get('stop')?.();
     expect(useMessageSpeakerStore.getState()).toMatchObject({ messageId: null, status: 'idle' });

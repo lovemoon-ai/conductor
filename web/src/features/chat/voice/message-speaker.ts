@@ -26,6 +26,10 @@ type Session = {
   player: PcmStreamPlayer;
   streams: TtsPrefetch[];
   cancelled: boolean;
+  /** First audio chunk has arrived. */
+  started: boolean;
+  /** A resume is waiting on the browser; a pause meanwhile cancels it. */
+  resuming: boolean;
 };
 
 let current: Session | null = null;
@@ -64,23 +68,39 @@ export const stopMessageSpeech = () => {
   useMessageSpeakerStore.setState({ messageId: null, status: 'idle' });
 };
 
+// Pausing while still loading holds the first chunk back too (e.g. Bluetooth
+// disconnect before audio arrives must not start the phone speaker).
 const pauseMessageSpeech = () => {
-  if (!current || useMessageSpeakerStore.getState().status !== 'playing') return;
+  const { status } = useMessageSpeakerStore.getState();
+  if (!current) return;
+  if (status === 'paused' && current.resuming) current.resuming = false;
+  else if (status !== 'playing' && status !== 'loading') return;
   current.player.pause();
   useMessageSpeakerStore.setState({ status: 'paused' });
   setMediaControlsState('paused');
 };
 
-const resumeMessageSpeech = () => {
-  if (!current || useMessageSpeakerStore.getState().status !== 'paused') return;
-  current.player.unlock();
-  useMessageSpeakerStore.setState({ status: 'playing' });
+const resumeMessageSpeech = async () => {
+  const session = current;
+  if (!session || session.resuming || useMessageSpeakerStore.getState().status !== 'paused') return;
+  session.resuming = true;
+  try {
+    // Media keys are not user gestures; the browser may refuse to resume.
+    await session.player.unlock();
+  } catch (error) {
+    if (current === session && session.resuming) showError(error instanceof Error ? error.message : 'Could not resume playback');
+    session.resuming = false;
+    return;
+  }
+  if (current !== session || !session.resuming) return;
+  session.resuming = false;
+  useMessageSpeakerStore.setState({ status: session.started ? 'playing' : 'loading' });
   setMediaControlsState('playing');
 };
 
 /** Pause the message being read aloud, or continue it when paused. */
 export const togglePauseMessageSpeech = () => {
-  if (useMessageSpeakerStore.getState().status === 'paused') resumeMessageSpeech();
+  if (useMessageSpeakerStore.getState().status === 'paused' && !current?.resuming) void resumeMessageSpeech();
   else pauseMessageSpeech();
 };
 
@@ -99,11 +119,11 @@ export const speakMessage = async (messageId: string, markdown: string): Promise
   }
   for (const listener of startListeners) listener();
   const player = new PcmStreamPlayer(TTS_SAMPLE_RATE);
-  player.unlock();
-  const session: Session = { messageId, player, streams: [], cancelled: false };
+  void player.unlock().catch(() => {});
+  const session: Session = { messageId, player, streams: [], cancelled: false, started: false, resuming: false };
   current = session;
   useMessageSpeakerStore.setState({ messageId, status: 'loading', error: '' });
-  acquireMediaControls({ play: resumeMessageSpeech, pause: pauseMessageSpeech, stop: stopMessageSpeech });
+  acquireMediaControls({ play: () => void resumeMessageSpeech(), pause: pauseMessageSpeech, stop: stopMessageSpeech });
 
   const streamAt = (index: number) => {
     session.streams[index] ??= new TtsPrefetch(segments[index]);
@@ -117,6 +137,7 @@ export const speakMessage = async (messageId: string, markdown: string): Promise
       for await (const chunk of stream.read()) {
         if (session.cancelled) return;
         player.push(chunk);
+        session.started = true;
         if (useMessageSpeakerStore.getState().status === 'loading') {
           useMessageSpeakerStore.setState({ status: 'playing' });
         }
