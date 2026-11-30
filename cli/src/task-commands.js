@@ -776,8 +776,9 @@ async function sessionProjectId(http, apis, deps, host, backend, sessionId) {
 
 export async function handleMultiProjectList(argv, deps) {
   const http = await buildHttp(deps);
-  const query = {};
-  if (argv.projectIds) query.project_ids = String(argv.projectIds);
+  // A bare GET /api/tasks is the legacy daemon recovery call, which the server
+  // rate-limits per IP; name the all-projects intent so a user listing is exempt.
+  const query = argv.projectIds ? { project_ids: String(argv.projectIds) } : { all_projects: "1" };
   const data = await http.get(apiPath("tasks"), { query });
   const tasks = Array.isArray(data) ? data : (Array.isArray(data?.tasks) ? data.tasks : []);
   const statuses = argv.status ? new Set(String(argv.status).split(",").map((s) => s.trim()).filter(Boolean)) : null;

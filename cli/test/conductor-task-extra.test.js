@@ -566,7 +566,7 @@ describe("conductor task create / resume / list extensions", () => {
   it("list --all-projects lists everything without a project filter", async () => {
     const { code, calls } = await runWithFetch(main, ["list", "--all-projects", "--json"], { "GET /api/tasks": [] });
     assert.equal(code, 0);
-    assert.deepEqual(calls[0].query, {});
+    assert.deepEqual(calls[0].query, { all_projects: "1" });
   });
 });
 
