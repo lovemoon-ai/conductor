@@ -19,6 +19,11 @@ export class PcmStreamPlayer {
     void this.ctx.resume();
   }
 
+  /** Freezes the audio clock, and with it every scheduled chunk; `unlock` continues. */
+  pause() {
+    void this.ctx.suspend();
+  }
+
   get idle() {
     return this.sources.size === 0;
   }
