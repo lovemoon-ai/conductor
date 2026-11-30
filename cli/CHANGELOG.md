@@ -1,5 +1,15 @@
 # @love-moon/conductor-cli
 
+## 0.18.2
+
+### Patch Changes
+
+- 8ce3491: Fix `conductor task list --all-projects` (and SDK `listTasks()` without a project) failing with `429 task_list_rate_limited` when run more than once a minute: these reads now name their all-projects intent, so only the legacy daemon recovery call stays rate-limited.
+- 4c0423e: Reduce reconnect reconciliation bandwidth with daemon-scoped lightweight task queries, trailing request coalescing, and automatic retries.
+- Updated dependencies [8ce3491]
+  - @love-moon/conductor-sdk@0.18.2
+  - @love-moon/ai-sdk@0.18.2
+
 ## 0.18.1
 
 ### Patch Changes

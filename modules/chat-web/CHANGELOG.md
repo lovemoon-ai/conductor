@@ -1,5 +1,20 @@
 # @love-moon/chat-web
 
+## 0.18.2
+
+### Patch Changes
+
+- 711770d: Fix web-kimi / web-deepseek failing after a Playwright upgrade: the Chromium
+  auto-install now runs the bundled Playwright's CLI instead of `npx playwright`,
+  which resolved a cwd-dependent version and could "succeed" without installing
+  the browser revision chat-web launches. A session that bounces to sign-in after
+  submit now fails fast with `AUTH_REQUIRED` instead of a 150s `UNCERTAIN`.
+- af994e5: Fix web-kimi turns hanging until the deadline when Kimi Agent asks a
+  clarifying question (`ask_user`): the question and its numbered options are
+  returned as the reply, and the next message answers the card (an option number
+  picks it, anything else is sent as "Other"). The `ContinueChat` stream that
+  carries the follow-up answer is now captured too.
+
 ## 0.18.1
 
 ## 0.18.0

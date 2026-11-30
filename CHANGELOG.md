@@ -18,6 +18,26 @@ the changesets per-package output, so the root file's entries match what
 npm consumers see in the package tarballs.
 This project follows [Semantic Versioning](https://semver.org/) where practical.
 
+## [0.18.2] - 2026-11-30
+
+### Released packages
+
+- `@love-moon/conductor-cli` `0.18.2`
+- `@love-moon/conductor-sdk` `0.18.2`
+- `@love-moon/ai-sdk` `0.18.2`
+- `@love-moon/app-sdk` `0.18.2`
+- `@love-moon/chat-web` `0.18.2`
+
+### Changes
+
+### Patch Changes
+
+- 8ce3491: Fix `conductor task list --all-projects` (and SDK `listTasks()` without a project) failing with `429 task_list_rate_limited` when run more than once a minute: these reads now name their all-projects intent, so only the legacy daemon recovery call stays rate-limited.
+- 4c0423e: Reduce reconnect reconciliation bandwidth with daemon-scoped lightweight task queries, trailing request coalescing, and automatic retries.
+- Updated dependencies [8ce3491]
+  - @love-moon/conductor-sdk@0.18.2
+  - @love-moon/ai-sdk@0.18.2
+
 ## [0.18.1] - 2026-11-16
 
 ### Released packages
