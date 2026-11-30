@@ -115,6 +115,12 @@ const parseJsonField = (
 // at ~130 tasks with long agent transcripts that meant tens of thousands of
 // rows and hundreds of MB hydrated per request.
 const PREVIEW_MAX_CHARS = 200;
+const FULL_TASK_LIST_MIN_INTERVAL_MS = 60_000;
+const lastFullTaskListAt = new Map<string, number>();
+
+export const resetTaskListRateLimitForTests = () => {
+  lastFullTaskListAt.clear();
+};
 
 type TaskMessagePreview = { lastUserMessage: string | null; lastAssistantMessage: string | null };
 
@@ -334,6 +340,49 @@ const findTasksForList = async (
 const getTaskListSortTime = (task: { updatedAt?: Date | null; createdAt: Date }) =>
   (task.updatedAt instanceof Date ? task.updatedAt : task.createdAt).getTime();
 
+const findTasksForReconcile = (userId: string, agentHost: string) => {
+  const query = (includeAchievedAt: boolean) => db.task.findMany({
+    where: {
+      project: { userId },
+      agentHost,
+      ...(includeAchievedAt ? { achievedAt: null } : {}),
+    },
+    select: {
+      id: true,
+      projectId: true,
+      agentHost: true,
+      status: true,
+      createdAt: true,
+    },
+  });
+  return withPtySchemaFallback(
+    "tasks.GET.reconcile",
+    () => query(true),
+    () => query(false),
+  );
+};
+
+const fullTaskListRetryAfterMs = (request: NextRequest) => {
+  const key = request.headers.get("x-real-ip")?.trim()
+    || request.headers.get("x-forwarded-for")?.split(",")[0]?.trim()
+    || "unknown";
+  const now = Date.now();
+  const previous = lastFullTaskListAt.get(key);
+  const elapsed = previous === undefined ? FULL_TASK_LIST_MIN_INTERVAL_MS : now - previous;
+  if (elapsed < FULL_TASK_LIST_MIN_INTERVAL_MS) {
+    return FULL_TASK_LIST_MIN_INTERVAL_MS - Math.max(0, elapsed);
+  }
+  lastFullTaskListAt.set(key, now);
+  if (lastFullTaskListAt.size > 1000) {
+    for (const [candidate, acceptedAt] of lastFullTaskListAt) {
+      if (now - acceptedAt >= FULL_TASK_LIST_MIN_INTERVAL_MS) {
+        lastFullTaskListAt.delete(candidate);
+      }
+    }
+  }
+  return 0;
+};
+
 const createPtyTaskRecord = async (args: {
   requestedId?: string;
   projectId: string;
@@ -377,6 +426,35 @@ export async function GET(request: NextRequest) {
   const user = userResult;
 
   const { searchParams } = new URL(request.url);
+  if (searchParams.get("view") === "reconcile") {
+    const agentHost = searchParams.get("agent_host")?.trim();
+    if (!agentHost) {
+      return NextResponse.json(
+        { error: "agent_host is required when view=reconcile" },
+        { status: 400 },
+      );
+    }
+    const tasks = await findTasksForReconcile(user.id, agentHost);
+    return NextResponse.json(tasks.map((task) => ({
+      id: task.id,
+      project_id: task.projectId,
+      agent_host: task.agentHost,
+      status: normalizeTaskStatus(task.status),
+      created_at: task.createdAt.toISOString(),
+    })));
+  }
+  if (searchParams.size === 0) {
+    const retryAfterMs = fullTaskListRetryAfterMs(request);
+    if (retryAfterMs > 0) {
+      return NextResponse.json(
+        { error: "task_list_rate_limited", retry_after_ms: retryAfterMs },
+        {
+          status: 429,
+          headers: { "Retry-After": String(Math.ceil(retryAfterMs / 1000)) },
+        },
+      );
+    }
+  }
   const projectId = searchParams.get("project_id")?.trim() || null;
   // `project_ids` lets the UI fetch tasks across multiple projects in a single
   // call — used by the cross-daemon merged-project view so the task list shows

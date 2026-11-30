@@ -1,6 +1,6 @@
 import { mockPrismaQuery } from '@/__tests__/mock-prisma-query';
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { GET, POST } from "@/app/api/tasks/route";
+import { GET, POST, resetTaskListRateLimitForTests } from "@/app/api/tasks/route";
 import { createMockRequest, createTestToken, extractJson } from "@/__tests__/helpers";
 import * as authService from "@/lib/auth/service";
 
@@ -107,6 +107,7 @@ const setDefaultProjectId = (projectId: string | null) => {
 describe("/api/tasks", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetTaskListRateLimitForTests();
     defaultProjectId = null;
     vi.mocked(db.$transaction).mockImplementation(async (callback: any) =>
       typeof callback === "function"
@@ -185,6 +186,112 @@ describe("/api/tasks", () => {
 
       expect(response.status).toBe(401);
       expect(data.error).toBe("Unauthorized");
+    });
+
+    it("returns only the fields needed to reconcile one daemon", async () => {
+      vi.spyOn(authService, "authenticateToken").mockResolvedValue({ id: "user-1", email: "test@example.com", phone: null });
+      vi.mocked(db.task.findMany).mockResolvedValue([{
+        id: "task-1",
+        projectId: "proj-1",
+        agentHost: "apex",
+        status: "running",
+        createdAt: new Date("2026-11-20T00:00:00.000Z"),
+      }] as any);
+
+      const response = await GET(createMockRequest({
+        token: createTestToken("user-1"),
+        url: "http://localhost:6152/api/tasks?view=reconcile&agent_host=apex",
+      }));
+      const data = await extractJson(response);
+
+      expect(response.status).toBe(200);
+      expect(data).toEqual([{
+        id: "task-1",
+        project_id: "proj-1",
+        agent_host: "apex",
+        status: "running",
+        created_at: "2026-11-20T00:00:00.000Z",
+      }]);
+      expect(db.task.findMany).toHaveBeenCalledWith({
+        where: {
+          project: { userId: "user-1" },
+          agentHost: "apex",
+          achievedAt: null,
+        },
+        select: {
+          id: true,
+          projectId: true,
+          agentHost: true,
+          status: true,
+          createdAt: true,
+        },
+      });
+      expect(db.$queryRaw).not.toHaveBeenCalled();
+      expect(db.attachedTerminal.findMany).not.toHaveBeenCalled();
+      expect(countActiveScheduledMessagesForTasksMock).not.toHaveBeenCalled();
+    });
+
+    it("requires agent_host for the reconcile view", async () => {
+      vi.spyOn(authService, "authenticateToken").mockResolvedValue({ id: "user-1", email: "test@example.com", phone: null });
+
+      const response = await GET(createMockRequest({
+        token: createTestToken("user-1"),
+        url: "http://localhost:6152/api/tasks?view=reconcile",
+      }));
+
+      expect(response.status).toBe(400);
+      expect(db.task.findMany).not.toHaveBeenCalled();
+    });
+
+    it("rate limits repeated full task lists without blocking browser or reconcile reads", async () => {
+      vi.spyOn(authService, "authenticateToken").mockResolvedValue({ id: "user-1", email: "test@example.com", phone: null });
+      const request = (url: string) => createMockRequest({
+        token: createTestToken("user-1"),
+        url,
+        headers: { "x-real-ip": "203.0.113.10" },
+      });
+
+      const first = await GET(request("http://localhost:6152/api/tasks"));
+      const second = await GET(request("http://localhost:6152/api/tasks"));
+      const secondBody = await extractJson(second);
+      const browser = await GET(request("http://localhost:6152/api/tasks?recover_stale=1"));
+      const reconcile = await GET(request("http://localhost:6152/api/tasks?view=reconcile&agent_host=apex"));
+      const filtered = await GET(request("http://localhost:6152/api/tasks?project_id=proj-1&project_scope=real"));
+
+      expect(first.status).toBe(200);
+      expect(second.status).toBe(429);
+      expect(secondBody).toMatchObject({ error: "task_list_rate_limited" });
+      expect(second.headers.get("Retry-After")).toBe("60");
+      expect(browser.status).toBe(200);
+      expect(reconcile.status).toBe(200);
+      expect(filtered.status).toBe(200);
+      expect(db.task.findMany).toHaveBeenCalledTimes(4);
+    });
+
+    it("keeps the reconcile view available when achieved_at is missing", async () => {
+      vi.spyOn(authService, "authenticateToken").mockResolvedValue({ id: "user-1", email: "test@example.com", phone: null });
+      vi.mocked(db.task.findMany)
+        .mockRejectedValueOnce(
+          prismaError("P2022", 'The column `tasks.achieved_at` does not exist in the current database.'),
+        )
+        .mockResolvedValueOnce([{
+          id: "task-legacy",
+          projectId: "proj-1",
+          agentHost: "apex",
+          status: "running",
+          createdAt: new Date("2026-11-20T00:00:00.000Z"),
+        }] as any);
+
+      const response = await GET(createMockRequest({
+        token: createTestToken("user-1"),
+        url: "http://localhost:6152/api/tasks?view=reconcile&agent_host=apex",
+      }));
+      const data = await extractJson(response);
+
+      expect(response.status).toBe(200);
+      expect(data).toEqual([expect.objectContaining({ id: "task-legacy" })]);
+      const fallbackArgs = vi.mocked(db.task.findMany).mock.calls[1][0] as any;
+      expect(fallbackArgs.where.achievedAt).toBeUndefined();
     });
 
     it("returns the metadata needed by optional workspace columns without presentation preferences", async () => {
