@@ -7,7 +7,7 @@ import type { Message } from '@/shared/types';
 import { copyToClipboard } from '@/lib/clipboard';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { observeReplyTiming } from '../reply-latency';
-import { toggleMessageSpeech, useMessageSpeakerStore } from '../voice/message-speaker';
+import { toggleMessageSpeech, togglePauseMessageSpeech, useMessageSpeakerStore } from '../voice/message-speaker';
 import { formatTurnUsage, placeMessageMeta, useMessageMetaStore, type MetaPlacement } from '../message-meta';
 
 interface MessageBubbleProps {
@@ -258,7 +258,7 @@ export const MessageBubble = memo(function MessageBubble({
       {canSpeak
         ? renderAction(
           'speak',
-          speakStatus === 'loading' ? 'Loading' : speakStatus === 'playing' ? 'Stop' : 'Play',
+          speakStatus === 'loading' ? 'Loading' : speakStatus === 'idle' ? 'Play' : 'Stop',
           <button
             type="button"
             data-testid="message-bubble-speak-button"
@@ -287,6 +287,30 @@ export const MessageBubble = memo(function MessageBubble({
                 <rect x="5" y="5" width="14" height="14" rx="2" />
               </svg>
             )}
+          </button>,
+        )
+        : null}
+      {speakStatus === 'playing' || speakStatus === 'paused'
+        ? renderAction(
+          'pause',
+          speakStatus === 'paused' ? 'Resume' : 'Pause',
+          <button
+            type="button"
+            data-testid="message-bubble-pause-button"
+            aria-label={speakStatus === 'paused' ? 'Resume reading aloud' : 'Pause reading aloud'}
+            title={speakStatus === 'paused' ? 'Resume reading aloud' : 'Pause reading aloud'}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              togglePauseMessageSpeech();
+            }}
+            className={actionButtonClassName}
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" className="size-4" fill="currentColor">
+              {speakStatus === 'paused'
+                ? <path d="M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5z" />
+                : <><rect x="6" y="4" width="4" height="16" rx="1" /><rect x="14" y="4" width="4" height="16" rx="1" /></>}
+            </svg>
           </button>,
         )
         : null}

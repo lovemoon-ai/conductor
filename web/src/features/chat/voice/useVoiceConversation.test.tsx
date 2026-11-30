@@ -21,7 +21,7 @@ vi.mock('./pcm-player', () => ({
     constructor() {
       players.push(this);
     }
-    unlock() {}
+    async unlock() {}
     push(chunk: Uint8Array) {
       this.pushed.push(chunk);
       this.idle = false;
