@@ -102,6 +102,20 @@ describe('BackendApiClient', () => {
     expect(requested.searchParams.get('project_scope')).toBe('real');
   });
 
+  test('listTasks without filters names the all-projects intent', async () => {
+    const urls: string[] = [];
+    const fetchImpl: FetchFn = async (url) => {
+      urls.push(String(url));
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+    const client = new BackendApiClient(makeConfig(), { fetchImpl });
+    await client.listTasks();
+    expect(new URL(urls[0]).search).toBe('?all_projects=1');
+  });
+
   test('listTasks display scope omits project_scope and keeps second_project_id', async () => {
     const urls: string[] = [];
     const fetchImpl: FetchFn = async (url) => {

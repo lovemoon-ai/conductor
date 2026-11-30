@@ -268,6 +268,10 @@ export class BackendApiClient {
     if (params.status) {
       query.set('status', params.status);
     }
+    if (!query.toString()) {
+      // The server rate-limits a bare GET /tasks (legacy daemon recovery).
+      query.set('all_projects', '1');
+    }
     const response = await this.request('GET', '/tasks', {
       query,
     });
