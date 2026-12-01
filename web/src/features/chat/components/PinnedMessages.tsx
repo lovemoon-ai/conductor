@@ -12,7 +12,12 @@ type Props = {
   onRefresh: () => void; onJump: (id: string) => void;
 };
 
-export function PinnedMessages({ pins, loading, error, onRefresh, onJump }: Props) {
+export function PinnedMessages(props: Props) {
+  if (props.pins.length === 0) return null;
+  return <PinnedMessagesMenu {...props} />;
+}
+
+function PinnedMessagesMenu({ pins, loading, error, onRefresh, onJump }: Props) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);

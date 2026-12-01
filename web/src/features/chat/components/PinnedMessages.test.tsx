@@ -15,12 +15,26 @@ describe('message bookmarks', () => {
     expect(jump).toHaveBeenCalledWith('m1');
     expect(screen.queryByRole('region')).toBeNull();
   });
-  it('explains empty state and closes on Escape', () => {
-    render(<PinnedMessages pins={[]} loading={false} error={null} onRefresh={vi.fn()} onJump={vi.fn()} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Pinned messages (0)' }));
-    expect(screen.getByText(/No pinned messages/)).toBeInTheDocument();
+  it('closes on Escape', () => {
+    render(<PinnedMessages pins={[message]} loading={false} error={null} onRefresh={vi.fn()} onJump={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Pinned messages (1)' }));
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('region')).toBeNull();
+  });
+  it('hides an empty chat, appears on its first pin, and resets after the last unpin', () => {
+    const props = { loading: false, error: null, onRefresh: vi.fn(), onJump: vi.fn() };
+    const view = render(<PinnedMessages {...props} pins={[]} loading />);
+    expect(screen.queryByRole('button', { name: /Pinned messages/ })).toBeNull();
+    view.rerender(<PinnedMessages {...props} pins={[]} />);
+    expect(screen.queryByRole('button', { name: /Pinned messages/ })).toBeNull();
+    view.rerender(<PinnedMessages {...props} pins={[message]} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Pinned messages (1)' }));
+    expect(screen.getByRole('region', { name: 'Pinned messages' })).toBeInTheDocument();
+    view.rerender(<PinnedMessages {...props} pins={[]} />);
+    expect(screen.queryByRole('button', { name: /Pinned messages/ })).toBeNull();
+    expect(screen.queryByRole('region')).toBeNull();
+    view.rerender(<PinnedMessages {...props} pins={[message]} />);
+    expect(screen.getByRole('button', { name: 'Pinned messages (1)' })).toHaveAttribute('aria-expanded', 'false');
   });
   it('offers unpin on a pinned bubble', async () => {
     const toggle = vi.fn();
