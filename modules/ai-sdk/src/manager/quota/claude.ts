@@ -9,6 +9,7 @@ import { resolveClaudeConfigDirs } from "../paths.js";
 const MESSAGES_URL = "https://api.anthropic.com/v1/messages";
 const DEFAULT_TTL = 60;
 const DEFAULT_TIMEOUT_MS = 20000;
+const PROBE_MODELS = ["claude-haiku-4-5", "claude-sonnet-4-6"];
 const CLAUDE_CODE_SYSTEM_PROMPT =
   "You are Claude Code, Anthropic's official CLI for Claude.";
 
@@ -204,7 +205,6 @@ export async function getClaudeQuota(opts: GetClaudeQuotaOptions = {}): Promise<
   }
 
   const body: any = {
-    model: opts.model ?? "claude-sonnet-4-5",
     max_tokens: 1,
     messages: [{ role: "user", content: "hi" }],
   };
@@ -215,25 +215,29 @@ export async function getClaudeQuota(opts: GetClaudeQuotaOptions = {}): Promise<
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
-  let res: Response;
-  try {
-    res = await fetch(MESSAGES_URL, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-  } catch (err: any) {
-    clearTimeout(timer);
-    return await fallbackFromCache(file, ttl, err?.message ?? String(err));
+  // Probe models get retired (claude-sonnet-4-5 → 404); try the next one on 404.
+  const models = opts.model ? [opts.model] : PROBE_MODELS;
+  let res!: Response;
+  for (const model of models) {
+    try {
+      res = await fetch(MESSAGES_URL, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ ...body, model }),
+        signal: controller.signal,
+      });
+    } catch (err: any) {
+      clearTimeout(timer);
+      return await fallbackFromCache(file, ttl, err?.message ?? String(err));
+    }
+    try {
+      await res.body?.cancel();
+    } catch {
+      // ignore
+    }
+    if (res.status !== 404) break;
   }
   clearTimeout(timer);
-
-  try {
-    await res.body?.cancel();
-  } catch {
-    // ignore
-  }
 
   const map = headersToMap(res.headers);
   if ((res.status === 401 || res.status === 403) && !Object.keys(map).some((k) => k.startsWith("anthropic-ratelimit-"))) {
