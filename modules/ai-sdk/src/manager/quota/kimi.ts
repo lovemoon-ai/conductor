@@ -41,7 +41,16 @@ export async function getKimiQuota(opts: GetKimiQuotaOptions = {}): Promise<Kimi
   let credentialError = "credential missing access_token";
   for (const candidatePath of credentialPaths) {
     try {
-      const candidate = JSON.parse(await readFile(candidatePath, "utf8")) as KimiCredential;
+      const text = await readFile(candidatePath, "utf8");
+      let candidate: KimiCredential;
+      try {
+        candidate = JSON.parse(text) as KimiCredential;
+      } catch (err) {
+        // Concurrent non-atomic writes by kimi-cli can leave a stray tail
+        // (e.g. `{...}}`); salvage the leading object and repair the file.
+        candidate = parseLeadingObject(text, err) as KimiCredential;
+        if (candidate.access_token) await persistCredential(candidatePath, candidate).catch(() => {});
+      }
       if (!candidate.access_token) {
         credentialError = "credential missing access_token";
         continue;
@@ -169,6 +178,17 @@ export async function refreshKimiToken(
   } finally {
     clearTimeout(timer);
   }
+}
+
+function parseLeadingObject(text: string, originalError: unknown): any {
+  for (let end = text.lastIndexOf("}"); end > 0; end = text.lastIndexOf("}", end - 1)) {
+    try {
+      return JSON.parse(text.slice(0, end + 1));
+    } catch {
+      // keep shrinking
+    }
+  }
+  throw originalError;
 }
 
 async function persistCredential(path: string, cred: KimiCredential): Promise<void> {

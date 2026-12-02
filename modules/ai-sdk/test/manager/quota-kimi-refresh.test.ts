@@ -267,3 +267,24 @@ test("getKimiQuota returns unknown when no cache and no credential exists", asyn
     assert.match(q.error ?? "", /not readable/);
   });
 });
+
+test("getKimiQuota salvages and repairs a credential with a stray trailing brace", async () => {
+  await withTmp(async (dir) => {
+    const credPath = join(dir, "cred.json");
+    // kimi-cli's concurrent non-atomic writes left `{...}}` on disk.
+    writeFileSync(
+      credPath,
+      JSON.stringify({ access_token: "at", refresh_token: "rt", expires_at: FAR_FUTURE }) + "}",
+    );
+    const { fetcher, calls } = makeFetcher(() => ({ status: 200, body: {} }));
+    const quota = await getKimiQuota({
+      credentialPath: credPath,
+      cacheDir: join(dir, "cache"),
+      forceRefresh: true,
+      fetcher,
+    });
+    assert.equal(quota.error, undefined);
+    assert.equal(calls[0]!.authorization, "Bearer at");
+    assert.equal(JSON.parse(readFileSync(credPath, "utf8")).access_token, "at");
+  });
+});
