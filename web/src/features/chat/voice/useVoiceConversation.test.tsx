@@ -71,6 +71,8 @@ class FakeSocket {
 }
 
 const { useVoiceConversation } = await import('./useVoiceConversation');
+const { resetMediaControls } = await import('./media-controls');
+const { startMicCapture } = await import('./mic-capture');
 const { speakMessage, stopMessageSpeech, useMessageSpeakerStore } = await import('./message-speaker');
 
 const reply = (id: string, content: string): Message => ({
@@ -87,12 +89,14 @@ describe('useVoiceConversation', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
+    resetMediaControls();
   });
 
   const setup = (
     onSend: (text: string) => unknown = vi.fn(),
-    extra: { onKeepText?: (text: string) => void; userToken?: string | null } = {},
+    extra: { onKeepText?: (text: string) => void; userToken?: string | null; sendBlocked?: boolean } = {},
   ) => renderHook(
     (props: { messages: Message[]; replyInProgress: boolean }) => useVoiceConversation({
       taskId: 't1', userToken: 'user-token', onSend: onSend as never, ...extra, ...props,
@@ -433,16 +437,21 @@ describe('useVoiceConversation', () => {
     expect(levels.at(-1)).toBe(0);
   });
 
-  it('a Bluetooth / car key talks, sends, says 思考中, pauses and continues replies', async () => {
+  /** A browser with the Media Session API; synthesized texts are recorded. */
+  const stubMediaKeys = () => {
     const handlers = new Map<string, (() => void) | null>();
     const mediaSession = {
-      metadata: null as unknown,
+      metadata: null as null | { init: { artist: string } },
       playbackState: 'none',
       setActionHandler: (action: string, handler: (() => void) | null) => handlers.set(action, handler),
     };
     vi.stubGlobal('navigator', { ...navigator, mediaSession });
     vi.stubGlobal('MediaMetadata', class { constructor(readonly init: { artist: string }) {} });
+    const silents: Array<{ paused: boolean; onpause: null | (() => void) }> = [];
     vi.stubGlobal('Audio', class {
+      constructor() {
+        silents.push(this);
+      }
       loop = false;
       paused = true;
       onpause: null | (() => void) = null;
@@ -452,9 +461,24 @@ describe('useVoiceConversation', () => {
     const createObjectURL = URL.createObjectURL;
     URL.createObjectURL = vi.fn(() => 'blob:silence');
     onTestFinished(() => { URL.createObjectURL = createObjectURL; });
-    const fetchSpy = vi.fn(async () => new Response(new Uint8Array([1, 2])));
-    vi.stubGlobal('fetch', fetchSpy);
+    const spoken: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      spoken.push(JSON.parse(String(init.body)).text);
+      return new Response(new Uint8Array([1, 2]));
+    }));
     const press = (key: 'play' | 'pause') => act(async () => handlers.get(key)?.());
+    return { handlers, mediaSession, silents, spoken, press };
+  };
+
+  /** Enter voice mode on screen, then ✕ before speaking: idle, holding the keys. */
+  const enterIdle = async (hook: Hook) => {
+    await act(async () => hook.result.current.toggle());
+    await act(async () => hook.result.current.cancel());
+    expect(hook.result.current.phase).toBe('idle');
+  };
+
+  it('a Bluetooth / car key talks, sends, says 思考中, pauses and continues replies', async () => {
+    const { handlers, mediaSession, spoken, press } = stubMediaKeys();
     const onSend = vi.fn();
     const hook = setup(onSend);
     const { result, rerender } = hook;
@@ -462,15 +486,17 @@ describe('useVoiceConversation', () => {
     await act(async () => result.current.toggle()); // voice mode is entered on screen
     expect(mediaSession.playbackState).toBe('playing');
     act(() => lastSocket().open());
-    await press('pause'); // recording → send
+    await press('pause'); // recording → send, with a beep
     expect(result.current.phase).toBe('recognizing');
+    expect(players[0].pushed).toHaveLength(1);
     await act(async () => lastSocket().receive({ type: 'result', payload: { text: '跑测试' } }));
     expect(onSend).toHaveBeenCalledWith('跑测试');
     expect(result.current.phase).toBe('waiting');
 
+    players[0].idle = true; // the beep has played
     await press('play'); // the AI is working
-    await vi.waitFor(() => expect(players[0].pushed).toHaveLength(1));
-    expect(JSON.parse(String((fetchSpy.mock.calls[0] as unknown as [string, RequestInit])[1].body)).text).toBe('思考中');
+    await vi.waitFor(() => expect(players[0].pushed).toHaveLength(2));
+    expect(spoken).toEqual(['思考中']);
     expect(result.current.phase).toBe('waiting');
 
     await act(async () => rerender({ messages: [reply('old', '旧回复'), reply('r1', '好了。')], replyInProgress: false }));
@@ -486,8 +512,10 @@ describe('useVoiceConversation', () => {
       players[0].onIdle?.();
     });
     expect(result.current.phase).toBe('idle');
-    await press('play'); // reply done: the key talks again
+    const pushed = players[0].pushed.length;
+    await press('play'); // reply done: the key talks again, with a beep
     expect(result.current.phase).toBe('recording');
+    expect(players[0].pushed).toHaveLength(pushed + 1);
     expect(mic.opened).toBe(2);
 
     act(() => result.current.stop());
@@ -495,19 +523,56 @@ describe('useVoiceConversation', () => {
     expect(mediaSession.playbackState).toBe('none');
   });
 
-  it('tapping the mic after a car-key pause un-pauses, so the next reply is not silent', async () => {
-    const handlers = new Map<string, (() => void) | null>();
-    vi.stubGlobal('navigator', { ...navigator, mediaSession: { setActionHandler: (action: string, handler: (() => void) | null) => handlers.set(action, handler) } });
-    vi.stubGlobal('MediaMetadata', class {});
-    vi.stubGlobal('Audio', class { paused = true; async play() { this.paused = false; } pause() { this.paused = true; } });
-    const createObjectURL = URL.createObjectURL;
-    URL.createObjectURL = vi.fn(() => 'blob:silence');
-    onTestFinished(() => { URL.createObjectURL = createObjectURL; });
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array([1, 2]))));
+  it('a phone call or Bluetooth disconnect pauses the reply being spoken', async () => {
+    const { silents } = stubMediaKeys();
     const hook = setup();
     await talk(hook);
     await act(async () => hook.rerender({ messages: [reply('old', '旧回复'), reply('r1', '好了。')], replyInProgress: true }));
-    await act(async () => handlers.get('pause')?.());
+    expect(hook.result.current.phase).toBe('speaking');
+
+    act(() => {
+      silents[0].paused = true;
+      silents[0].onpause?.();
+    });
+    expect(players[0].suspended).toBe(true);
+    act(() => hook.result.current.stop());
+  });
+
+  it('the key says 当前不能发送 instead of recording while sending is blocked', async () => {
+    const { spoken, press } = stubMediaKeys();
+    const hook = setup(vi.fn(), { sendBlocked: true });
+    await enterIdle(hook);
+
+    await press('play');
+    await vi.waitFor(() => expect(spoken).toEqual(['当前不能发送']));
+    expect(hook.result.current.phase).toBe('idle');
+    expect(mic.opened).toBe(1);
+    act(() => hook.result.current.stop());
+  });
+
+  it('a key press whose mic never starts (screen off) gives up and says 麦克风未就绪', async () => {
+    const { spoken, press } = stubMediaKeys();
+    const hook = setup();
+    await enterIdle(hook);
+    vi.useFakeTimers();
+    vi.mocked(startMicCapture).mockImplementationOnce(() => new Promise(() => {}));
+
+    await press('play');
+    expect(hook.result.current.phase).toBe('starting');
+    players[0].idle = true; // the beep has played
+    await act(async () => vi.advanceTimersByTimeAsync(8_000));
+    expect(hook.result.current.phase).toBe('idle');
+    expect(hook.result.current.error).toBe('Microphone did not start');
+    await vi.waitFor(() => expect(spoken).toEqual(['麦克风未就绪']));
+    act(() => hook.result.current.stop());
+  });
+
+  it('tapping the mic after a car-key pause un-pauses, so the next reply is not silent', async () => {
+    const { press } = stubMediaKeys();
+    const hook = setup();
+    await talk(hook);
+    await act(async () => hook.rerender({ messages: [reply('old', '旧回复'), reply('r1', '好了。')], replyInProgress: true }));
+    await press('pause');
     expect(players[0].suspended).toBe(true);
 
     await act(async () => hook.result.current.toggle());
@@ -517,26 +582,9 @@ describe('useVoiceConversation', () => {
   });
 
   it('reading a message aloud borrows the car key and hands it back to voice mode', async () => {
-    const handlers = new Map<string, (() => void) | null>();
-    const mediaSession = {
-      metadata: null as null | { init: { artist: string } },
-      playbackState: 'none',
-      setActionHandler: (action: string, handler: (() => void) | null) => handlers.set(action, handler),
-    };
-    vi.stubGlobal('navigator', { ...navigator, mediaSession });
-    vi.stubGlobal('MediaMetadata', class { constructor(readonly init: { artist: string }) {} });
-    vi.stubGlobal('Audio', class {
-      paused = true;
-      async play() { this.paused = false; }
-      pause() { this.paused = true; }
-    });
-    const createObjectURL = URL.createObjectURL;
-    URL.createObjectURL = vi.fn(() => 'blob:silence');
-    onTestFinished(() => { URL.createObjectURL = createObjectURL; });
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array([1, 2]))));
+    const { mediaSession } = stubMediaKeys();
     const hook = setup();
-    await talk(hook);
-    await act(async () => hook.result.current.cancel());
+    await enterIdle(hook);
     expect(mediaSession.metadata?.init.artist).toBe('Voice conversation');
 
     await act(async () => speakMessage('old', '旧回复'));

@@ -19,7 +19,8 @@ import { TtsPrefetch } from './tts-prefetch';
  * glasses can use that later.)
  * A Bluetooth / car play-pause key works like the mic button, except that
  * while a reply is spoken it pauses / continues it, and while the AI is
- * working it answers "思考中".
+ * working it answers "思考中". Key users cannot see the screen, so the key
+ * beeps on start / send and speaks what it could not do.
  */
 export type VoicePhase = 'off' | 'starting' | 'recording' | 'recognizing' | 'waiting' | 'speaking' | 'idle';
 
@@ -30,6 +31,22 @@ const TURN_START_TIMEOUT_MS = 30_000;
 /** Replies synthesized ahead of playback (beyond the one playing). */
 const PREFETCH_AHEAD = 2;
 const THINKING_TEXT = '思考中';
+const SEND_BLOCKED_TEXT = '当前不能发送';
+const MIC_NOT_READY_TEXT = '麦克风未就绪';
+/** A screen-off phone can hold the mic back; a key press must not wait forever. */
+const KEY_MIC_START_TIMEOUT_MS = 8_000;
+
+/** Short sine beep as 16-bit LE PCM at the TTS sample rate, faded to avoid clicks. */
+const beep = (hz: number, ms = 120) => {
+  const samples = Math.round((TTS_SAMPLE_RATE * ms) / 1000);
+  const fade = TTS_SAMPLE_RATE / 100; // 10 ms
+  const view = new DataView(new ArrayBuffer(samples * 2));
+  for (let i = 0; i < samples; i += 1) {
+    const gain = 0.3 * Math.min(1, i / fade, (samples - i) / fade);
+    view.setInt16(i * 2, Math.round(Math.sin((2 * Math.PI * hz * i) / TTS_SAMPLE_RATE) * gain * 32767), true);
+  }
+  return new Uint8Array(view.buffer);
+};
 
 type TtsPrefetchItem = { text: string; stream: TtsPrefetch | null };
 
@@ -62,6 +79,8 @@ export function useVoiceConversation(args: {
   onKeepText?: (text: string) => void;
   /** ✕ while recording: put the transcript into the composer to edit (defaults to `onKeepText`). */
   onEditText?: (text: string) => void;
+  /** Sending is blocked (task stopped, restarting…): the media key must not start a recording. */
+  sendBlocked?: boolean;
 }) {
   const { taskId, messages, replyInProgress, userToken } = args;
   const [phase, setPhaseState] = useState<VoicePhase>('off');
@@ -84,11 +103,13 @@ export function useVoiceConversation(args: {
   const turnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** Reply playback paused with the media key. */
   const pausedRef = useRef(false);
-  const thinkingRef = useRef(false);
+  const sayingRef = useRef(false);
   const releaseMediaKeysRef = useRef<() => void>(() => {});
   const mediaKeyRef = useRef<() => void>(() => {});
   const messagesRef = useRef(messages);
   const replyInProgressRef = useRef(replyInProgress);
+  const sendBlockedRef = useRef(Boolean(args.sendBlocked));
+  sendBlockedRef.current = Boolean(args.sendBlocked);
   const onSendRef = useRef(args.onSend);
   const onKeepTextRef = useRef(args.onKeepText);
   const onEditTextRef = useRef(args.onEditText ?? args.onKeepText);
@@ -423,16 +444,17 @@ export function useVoiceConversation(args: {
     void startRecording();
   }, [clearSpeakQueue, finishRecording, maybeFinishTurn, startRecording, unpause, userToken]);
 
-  /** Media key while the AI works: say so, unless something is already playing. */
-  const sayThinking = async () => {
+  /** Spoken status for media-key users, unless something is already playing. */
+  const sayAloud = async (text: string) => {
     const player = playerRef.current;
-    if (!player || !player.idle || thinkingRef.current || drainingRef.current) return;
-    thinkingRef.current = true;
-    const stream = new TtsPrefetch(THINKING_TEXT);
+    const phase = phaseRef.current;
+    if (!player || !player.idle || sayingRef.current || drainingRef.current) return;
+    sayingRef.current = true;
+    const stream = new TtsPrefetch(text);
     try {
       for await (const chunk of stream.read()) {
-        // A reply started meanwhile: it owns the player now.
-        if (phaseRef.current !== 'waiting' || drainingRef.current || playerRef.current !== player) {
+        // Something moved on meanwhile (a reply owns the player now, a recording started…).
+        if (phaseRef.current !== phase || drainingRef.current || playerRef.current !== player) {
           stream.abort();
           break;
         }
@@ -441,16 +463,32 @@ export function useVoiceConversation(args: {
     } catch {
       // Best effort: the key press is only a status check.
     } finally {
-      thinkingRef.current = false;
+      sayingRef.current = false;
     }
   };
 
   mediaKeyRef.current = () => {
     const player = playerRef.current;
     switch (phaseRef.current) {
-      case 'idle':
+      case 'idle': {
+        if (sendBlockedRef.current) {
+          void sayAloud(SEND_BLOCKED_TEXT);
+          return;
+        }
+        player?.push(beep(880));
+        toggle();
+        const rec = recRef.current;
+        setTimeout(() => {
+          if (rec && recRef.current === rec && phaseRef.current === 'starting') {
+            toIdle('Microphone did not start');
+            void sayAloud(MIC_NOT_READY_TEXT);
+          }
+        }, KEY_MIC_START_TIMEOUT_MS);
+        return;
+      }
       case 'recording':
         toggle();
+        player?.push(beep(660));
         return;
       case 'speaking':
         if (!player) return;
@@ -468,7 +506,7 @@ export function useVoiceConversation(args: {
         });
         return;
       case 'waiting':
-        void sayThinking();
+        void sayAloud(THINKING_TEXT);
         return;
       default:
         // starting / recognizing: the previous press is still being handled.
