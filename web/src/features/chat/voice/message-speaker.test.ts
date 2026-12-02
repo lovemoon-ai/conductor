@@ -194,23 +194,33 @@ describe('message speaker', () => {
     handlers.get('pause')?.();
     expect(useMessageSpeakerStore.getState().status).toBe('paused');
     expect(players[0].suspended).toBe(true);
-    expect(mediaSession.playbackState).toBe('paused');
+    // The silent element keeps playing so the page keeps the media keys.
+    expect(silents[0].paused).toBe(false);
 
-    handlers.get('play')?.();
+    // Car units may send either key for one button: each press toggles.
+    handlers.get('pause')?.();
     await vi.waitFor(() => expect(useMessageSpeakerStore.getState().status).toBe('playing'));
     expect(players[0].suspended).toBe(false);
-    expect(mediaSession.playbackState).toBe('playing');
+    handlers.get('play')?.();
+    expect(useMessageSpeakerStore.getState().status).toBe('paused');
+    handlers.get('play')?.();
+    await vi.waitFor(() => expect(useMessageSpeakerStore.getState().status).toBe('playing'));
 
     // The OS pauses the media element itself (phone call, Bluetooth disconnect).
     silents[0].paused = true;
     silents[0].onpause?.();
     expect(useMessageSpeakerStore.getState().status).toBe('paused');
     expect(players[0].suspended).toBe(true);
+    // The next press restarts the silent element and continues.
+    handlers.get('play')?.();
+    expect(silents[0].paused).toBe(false);
+    await vi.waitFor(() => expect(useMessageSpeakerStore.getState().status).toBe('playing'));
 
     handlers.get('stop')?.();
     expect(useMessageSpeakerStore.getState()).toMatchObject({ messageId: null, status: 'idle' });
     expect(mediaSession.playbackState).toBe('none');
     expect(handlers.get('pause')).toBeNull();
+    expect(silents[0].paused).toBe(true);
   });
 
   it('reports synthesis failures', async () => {

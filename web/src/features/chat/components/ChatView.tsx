@@ -920,10 +920,10 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
   });
   // The input box text a recording continues, shown in front of the live transcript.
   const [voiceDraft, setVoiceDraft] = useState('');
-  const handleVoiceButton = () => {
-    if (voice.phase !== 'recording') setVoiceDraft(messageInputRef.current?.getDraft() ?? '');
-    voice.toggle();
-  };
+  // Taken when a recording starts, from the mic button or a Bluetooth / car key.
+  useLayoutEffect(() => {
+    if (voice.phase === 'starting') setVoiceDraft(messageInputRef.current?.getDraft() ?? '');
+  }, [voice.phase]);
   // Reading a message aloud from its menu works outside voice mode; stop it when leaving the task.
   const messageSpeechError = useMessageSpeakerStore((state) => state.error);
   useEffect(() => () => stopMessageSpeech(), [taskId]);
@@ -1353,7 +1353,7 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
             ref={messageInputRef}
             taskId={taskId}
             onSend={async (content, files) => { await handleSend(content, files); }}
-            voiceControl={<VoiceModeButton phase={voice.phase} onClick={handleVoiceButton} disabled={sendBlocked} />}
+            voiceControl={<VoiceModeButton phase={voice.phase} onClick={voice.toggle} disabled={sendBlocked} />}
             voiceOverlay={voice.phase === 'starting' || voice.phase === 'recording' || voice.phase === 'recognizing' ? (
               <VoiceRecordingBar
                 phase={voice.phase}

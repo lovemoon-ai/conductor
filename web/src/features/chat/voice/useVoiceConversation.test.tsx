@@ -1,9 +1,9 @@
 import { act, renderHook } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Message } from '@/shared/types';
 
 const mic = vi.hoisted(() => ({ onChunk: null as null | ((pcm: ArrayBuffer, rms: number) => void), stop: vi.fn(), opened: 0 }));
-const players = vi.hoisted(() => [] as Array<{ pushed: Uint8Array[]; idle: boolean; onIdle: null | (() => void) }>);
+const players = vi.hoisted(() => [] as Array<{ pushed: Uint8Array[]; idle: boolean; suspended: boolean; onIdle: null | (() => void) }>);
 
 vi.mock('./mic-capture', () => ({
   MIC_SAMPLE_RATE: 16_000,
@@ -17,11 +17,17 @@ vi.mock('./pcm-player', () => ({
   PcmStreamPlayer: class {
     pushed: Uint8Array[] = [];
     idle = true;
+    suspended = false;
     onIdle: null | (() => void) = null;
     constructor() {
       players.push(this);
     }
-    async unlock() {}
+    async unlock() {
+      this.suspended = false;
+    }
+    pause() {
+      this.suspended = true;
+    }
     push(chunk: Uint8Array) {
       this.pushed.push(chunk);
       this.idle = false;
@@ -65,7 +71,7 @@ class FakeSocket {
 }
 
 const { useVoiceConversation } = await import('./useVoiceConversation');
-const { speakMessage, useMessageSpeakerStore } = await import('./message-speaker');
+const { speakMessage, stopMessageSpeech, useMessageSpeakerStore } = await import('./message-speaker');
 
 const reply = (id: string, content: string): Message => ({
   id, taskId: 't1', role: 'sdk', content, metadata: { reply_to: 'u1' },
@@ -425,6 +431,120 @@ describe('useVoiceConversation', () => {
     expect(levels.at(-1)).toBeCloseTo(0.5);
     act(() => hook.result.current.toggle());
     expect(levels.at(-1)).toBe(0);
+  });
+
+  it('a Bluetooth / car key talks, sends, says 思考中, pauses and continues replies', async () => {
+    const handlers = new Map<string, (() => void) | null>();
+    const mediaSession = {
+      metadata: null as unknown,
+      playbackState: 'none',
+      setActionHandler: (action: string, handler: (() => void) | null) => handlers.set(action, handler),
+    };
+    vi.stubGlobal('navigator', { ...navigator, mediaSession });
+    vi.stubGlobal('MediaMetadata', class { constructor(readonly init: { artist: string }) {} });
+    vi.stubGlobal('Audio', class {
+      loop = false;
+      paused = true;
+      onpause: null | (() => void) = null;
+      async play() { this.paused = false; }
+      pause() { this.paused = true; }
+    });
+    const createObjectURL = URL.createObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:silence');
+    onTestFinished(() => { URL.createObjectURL = createObjectURL; });
+    const fetchSpy = vi.fn(async () => new Response(new Uint8Array([1, 2])));
+    vi.stubGlobal('fetch', fetchSpy);
+    const press = (key: 'play' | 'pause') => act(async () => handlers.get(key)?.());
+    const onSend = vi.fn();
+    const hook = setup(onSend);
+    const { result, rerender } = hook;
+
+    await act(async () => result.current.toggle()); // voice mode is entered on screen
+    expect(mediaSession.playbackState).toBe('playing');
+    act(() => lastSocket().open());
+    await press('pause'); // recording → send
+    expect(result.current.phase).toBe('recognizing');
+    await act(async () => lastSocket().receive({ type: 'result', payload: { text: '跑测试' } }));
+    expect(onSend).toHaveBeenCalledWith('跑测试');
+    expect(result.current.phase).toBe('waiting');
+
+    await press('play'); // the AI is working
+    await vi.waitFor(() => expect(players[0].pushed).toHaveLength(1));
+    expect(JSON.parse(String((fetchSpy.mock.calls[0] as unknown as [string, RequestInit])[1].body)).text).toBe('思考中');
+    expect(result.current.phase).toBe('waiting');
+
+    await act(async () => rerender({ messages: [reply('old', '旧回复'), reply('r1', '好了。')], replyInProgress: false }));
+    expect(result.current.phase).toBe('speaking');
+    await press('pause');
+    expect(players[0].suspended).toBe(true);
+    await press('pause'); // the same key again continues
+    expect(players[0].suspended).toBe(false);
+    expect(result.current.phase).toBe('speaking');
+
+    await act(async () => {
+      players[0].idle = true;
+      players[0].onIdle?.();
+    });
+    expect(result.current.phase).toBe('idle');
+    await press('play'); // reply done: the key talks again
+    expect(result.current.phase).toBe('recording');
+    expect(mic.opened).toBe(2);
+
+    act(() => result.current.stop());
+    expect(handlers.get('play')).toBeNull();
+    expect(mediaSession.playbackState).toBe('none');
+  });
+
+  it('tapping the mic after a car-key pause un-pauses, so the next reply is not silent', async () => {
+    const handlers = new Map<string, (() => void) | null>();
+    vi.stubGlobal('navigator', { ...navigator, mediaSession: { setActionHandler: (action: string, handler: (() => void) | null) => handlers.set(action, handler) } });
+    vi.stubGlobal('MediaMetadata', class {});
+    vi.stubGlobal('Audio', class { paused = true; async play() { this.paused = false; } pause() { this.paused = true; } });
+    const createObjectURL = URL.createObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:silence');
+    onTestFinished(() => { URL.createObjectURL = createObjectURL; });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array([1, 2]))));
+    const hook = setup();
+    await talk(hook);
+    await act(async () => hook.rerender({ messages: [reply('old', '旧回复'), reply('r1', '好了。')], replyInProgress: true }));
+    await act(async () => handlers.get('pause')?.());
+    expect(players[0].suspended).toBe(true);
+
+    await act(async () => hook.result.current.toggle());
+    expect(hook.result.current.phase).toBe('recording');
+    expect(players[0].suspended).toBe(false);
+    act(() => hook.result.current.stop());
+  });
+
+  it('reading a message aloud borrows the car key and hands it back to voice mode', async () => {
+    const handlers = new Map<string, (() => void) | null>();
+    const mediaSession = {
+      metadata: null as null | { init: { artist: string } },
+      playbackState: 'none',
+      setActionHandler: (action: string, handler: (() => void) | null) => handlers.set(action, handler),
+    };
+    vi.stubGlobal('navigator', { ...navigator, mediaSession });
+    vi.stubGlobal('MediaMetadata', class { constructor(readonly init: { artist: string }) {} });
+    vi.stubGlobal('Audio', class {
+      paused = true;
+      async play() { this.paused = false; }
+      pause() { this.paused = true; }
+    });
+    const createObjectURL = URL.createObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:silence');
+    onTestFinished(() => { URL.createObjectURL = createObjectURL; });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array([1, 2]))));
+    const hook = setup();
+    await talk(hook);
+    await act(async () => hook.result.current.cancel());
+    expect(mediaSession.metadata?.init.artist).toBe('Voice conversation');
+
+    await act(async () => speakMessage('old', '旧回复'));
+    expect(mediaSession.metadata?.init.artist).toBe('Reading message aloud');
+    act(() => stopMessageSpeech());
+    expect(mediaSession.metadata?.init.artist).toBe('Voice conversation');
+    expect(mediaSession.playbackState).toBe('playing');
+    act(() => hook.result.current.stop());
   });
 
   it('exit turns voice mode off and releases the mic', async () => {

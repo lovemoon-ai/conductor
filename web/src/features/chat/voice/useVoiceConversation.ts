@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Message } from '@/shared/types';
 import { resolveAppWebSocketUrl } from '@/features/realtime';
+import { acquireMediaControls } from './media-controls';
 import { MIC_SAMPLE_RATE, startMicCapture, type MicCapture } from './mic-capture';
 import { onMessageSpeechStart, stopMessageSpeech } from './message-speaker';
 import { PcmStreamPlayer } from './pcm-player';
@@ -16,6 +17,9 @@ import { TtsPrefetch } from './tts-prefetch';
  * The end of a message is always the user's tap; pauses never send.
  * (Doubao still flags pauses as `endpoint`; hands-free clients such as
  * glasses can use that later.)
+ * A Bluetooth / car play-pause key works like the mic button, except that
+ * while a reply is spoken it pauses / continues it, and while the AI is
+ * working it answers "思考中".
  */
 export type VoicePhase = 'off' | 'starting' | 'recording' | 'recognizing' | 'waiting' | 'speaking' | 'idle';
 
@@ -25,6 +29,7 @@ const RECOGNIZE_TIMEOUT_MS = 15_000;
 const TURN_START_TIMEOUT_MS = 30_000;
 /** Replies synthesized ahead of playback (beyond the one playing). */
 const PREFETCH_AHEAD = 2;
+const THINKING_TEXT = '思考中';
 
 type TtsPrefetchItem = { text: string; stream: TtsPrefetch | null };
 
@@ -77,6 +82,11 @@ export function useVoiceConversation(args: {
   const turnStartedRef = useRef(false);
   const mutedRef = useRef(false);
   const turnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Reply playback paused with the media key. */
+  const pausedRef = useRef(false);
+  const thinkingRef = useRef(false);
+  const releaseMediaKeysRef = useRef<() => void>(() => {});
+  const mediaKeyRef = useRef<() => void>(() => {});
   const messagesRef = useRef(messages);
   const replyInProgressRef = useRef(replyInProgress);
   const onSendRef = useRef(args.onSend);
@@ -104,6 +114,13 @@ export function useVoiceConversation(args: {
     if (turnTimerRef.current) clearTimeout(turnTimerRef.current);
     turnTimerRef.current = null;
   };
+
+  /** Playback that is ending or interrupted must not leave the next reply silent. */
+  const unpause = useCallback(() => {
+    if (!pausedRef.current) return;
+    pausedRef.current = false;
+    void playerRef.current?.unlock().catch(() => {});
+  }, []);
 
   const closeRecording = useCallback(() => {
     const rec = recRef.current;
@@ -147,13 +164,14 @@ export function useVoiceConversation(args: {
     const player = playerRef.current;
     const quiet = speakQueueRef.current.length === 0 && !drainingRef.current && (!player || player.idle);
     if (!quiet) return;
+    unpause();
     if (turnStartedRef.current && !replyInProgressRef.current) {
       clearTurnTimer();
       setPhase('idle');
     } else if (current === 'speaking') {
       setPhase('waiting');
     }
-  }, [setPhase]);
+  }, [setPhase, unpause]);
 
   const prefetchQueue = useCallback(() => {
     const queue = speakQueueRef.current;
@@ -331,6 +349,9 @@ export function useVoiceConversation(args: {
     clearSpeakQueue();
     playerRef.current?.close();
     playerRef.current = null;
+    pausedRef.current = false;
+    releaseMediaKeysRef.current();
+    releaseMediaKeysRef.current = () => {};
     setPartial('');
     setPhase('off');
   }, [clearSpeakQueue, closeRecording, setPhase]);
@@ -384,15 +405,75 @@ export function useVoiceConversation(args: {
       clearSpeakQueue();
       turnStartedRef.current = false;
       mutedRef.current = false;
+      releaseMediaKeysRef.current = acquireMediaControls({
+        title: 'Voice conversation',
+        press: () => mediaKeyRef.current(),
+        interrupted: () => {
+          if (phaseRef.current === 'speaking' && !pausedRef.current) mediaKeyRef.current();
+        },
+      });
     } else if (current === 'speaking') {
       mutedRef.current = true; // skip the rest of this turn's replies
       clearSpeakQueue();
       playerRef.current?.stop();
+      unpause();
     }
     clearTurnTimer();
     stopMessageSpeech(); // a message being read aloud from its menu would talk over the mic
     void startRecording();
-  }, [clearSpeakQueue, finishRecording, maybeFinishTurn, startRecording, userToken]);
+  }, [clearSpeakQueue, finishRecording, maybeFinishTurn, startRecording, unpause, userToken]);
+
+  /** Media key while the AI works: say so, unless something is already playing. */
+  const sayThinking = async () => {
+    const player = playerRef.current;
+    if (!player || !player.idle || thinkingRef.current || drainingRef.current) return;
+    thinkingRef.current = true;
+    const stream = new TtsPrefetch(THINKING_TEXT);
+    try {
+      for await (const chunk of stream.read()) {
+        // A reply started meanwhile: it owns the player now.
+        if (phaseRef.current !== 'waiting' || drainingRef.current || playerRef.current !== player) {
+          stream.abort();
+          break;
+        }
+        player.push(chunk);
+      }
+    } catch {
+      // Best effort: the key press is only a status check.
+    } finally {
+      thinkingRef.current = false;
+    }
+  };
+
+  mediaKeyRef.current = () => {
+    const player = playerRef.current;
+    switch (phaseRef.current) {
+      case 'idle':
+      case 'recording':
+        toggle();
+        return;
+      case 'speaking':
+        if (!player) return;
+        if (!pausedRef.current) {
+          pausedRef.current = true;
+          player.pause();
+          return;
+        }
+        pausedRef.current = false;
+        // Media keys are not user gestures; the browser may refuse to resume.
+        player.unlock().catch((err: unknown) => {
+          if (playerRef.current !== player || pausedRef.current) return;
+          pausedRef.current = true;
+          setError(err instanceof Error ? err.message : 'Could not resume playback');
+        });
+        return;
+      case 'waiting':
+        void sayThinking();
+        return;
+      default:
+        // starting / recognizing: the previous press is still being handled.
+    }
+  };
 
   // Queue new AI replies for reading aloud.
   useEffect(() => {
@@ -423,8 +504,9 @@ export function useVoiceConversation(args: {
     mutedRef.current = true; // skip the rest of this turn's replies
     clearSpeakQueue();
     playerRef.current?.stop();
+    unpause();
     maybeFinishTurn();
-  }), [clearSpeakQueue, maybeFinishTurn]);
+  }), [clearSpeakQueue, maybeFinishTurn, unpause]);
 
   useEffect(() => {
     if (replyInProgress) turnStartedRef.current = true;

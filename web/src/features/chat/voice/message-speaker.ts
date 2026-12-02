@@ -1,7 +1,7 @@
 'use client';
 
 import { create } from 'zustand';
-import { acquireMediaControls, releaseMediaControls, setMediaControlsState } from './media-controls';
+import { acquireMediaControls } from './media-controls';
 import { PcmStreamPlayer } from './pcm-player';
 import { splitForSpeech, toSpeakableText } from './speakable-text';
 import { TtsPrefetch } from './tts-prefetch';
@@ -30,6 +30,7 @@ type Session = {
   started: boolean;
   /** A resume is waiting on the browser; a pause meanwhile cancels it. */
   resuming: boolean;
+  releaseMediaControls: () => void;
 };
 
 let current: Session | null = null;
@@ -63,7 +64,7 @@ export const stopMessageSpeech = () => {
     for (const stream of session.streams) stream?.abort();
     session.player.onIdle = null;
     session.player.close();
-    releaseMediaControls();
+    session.releaseMediaControls();
   }
   useMessageSpeakerStore.setState({ messageId: null, status: 'idle' });
 };
@@ -77,7 +78,6 @@ const pauseMessageSpeech = () => {
   else if (status !== 'playing' && status !== 'loading') return;
   current.player.pause();
   useMessageSpeakerStore.setState({ status: 'paused' });
-  setMediaControlsState('paused');
 };
 
 const resumeMessageSpeech = async () => {
@@ -95,7 +95,6 @@ const resumeMessageSpeech = async () => {
   if (current !== session || !session.resuming) return;
   session.resuming = false;
   useMessageSpeakerStore.setState({ status: session.started ? 'playing' : 'loading' });
-  setMediaControlsState('playing');
 };
 
 /** Pause the message being read aloud, or continue it when paused. */
@@ -120,10 +119,15 @@ export const speakMessage = async (messageId: string, markdown: string): Promise
   for (const listener of startListeners) listener();
   const player = new PcmStreamPlayer(TTS_SAMPLE_RATE);
   void player.unlock().catch(() => {});
-  const session: Session = { messageId, player, streams: [], cancelled: false, started: false, resuming: false };
+  const releaseMediaControls = acquireMediaControls({
+    title: 'Reading message aloud',
+    press: togglePauseMessageSpeech,
+    interrupted: pauseMessageSpeech,
+    stop: stopMessageSpeech,
+  });
+  const session: Session = { messageId, player, streams: [], cancelled: false, started: false, resuming: false, releaseMediaControls };
   current = session;
   useMessageSpeakerStore.setState({ messageId, status: 'loading', error: '' });
-  acquireMediaControls({ play: () => void resumeMessageSpeech(), pause: pauseMessageSpeech, stop: stopMessageSpeech });
 
   const streamAt = (index: number) => {
     session.streams[index] ??= new TtsPrefetch(segments[index]);

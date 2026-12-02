@@ -2,8 +2,21 @@
  * Bluetooth / car / headset / lock-screen media keys, via the Media Session API.
  * Browsers only route those keys to a page playing a media element, and speech
  * goes through Web Audio, so a silent looping <audio> holds the media focus.
+ * It keeps playing while speech is paused: a paused page loses the focus, and
+ * the next key press goes to another app.
  */
-type MediaControlHandlers = { play: () => void; pause: () => void; stop: () => void };
+export type MediaKeyHandlers = {
+  /**
+   * Play, pause or play/pause key. Car units disagree on which one they send
+   * (and the OS may pick from a stale state), so every press means "the button
+   * was pressed" and the owner decides what to do from its own state.
+   */
+  press: () => void;
+  /** The OS paused the media element (phone call, Bluetooth disconnect). */
+  interrupted?: () => void;
+  stop?: () => void;
+  title: string;
+};
 
 const ACTIONS = ['play', 'pause', 'stop'] as const;
 // Android hides media controls for clips shorter than 5 seconds.
@@ -36,46 +49,62 @@ const silentWavUrl = () => {
   return URL.createObjectURL(new Blob([view.buffer], { type: 'audio/wav' }));
 };
 
-const setHandlers = (handlers: MediaControlHandlers | null) => {
+/** Last acquirer owns the keys; releasing hands them back to the previous one. */
+const owners: MediaKeyHandlers[] = [];
+
+const playSilence = () => {
+  if (audio?.paused) void audio.play().catch(() => {});
+};
+
+const apply = () => {
+  if (!audio) return;
+  const owner = owners.at(-1);
+  const handlers: Record<(typeof ACTIONS)[number], (() => void) | null> = owner
+    ? {
+      play: () => { playSilence(); owner.press(); },
+      pause: () => { playSilence(); owner.press(); },
+      stop: owner.stop ?? null,
+    }
+    : { play: null, pause: null, stop: null };
   for (const action of ACTIONS) {
     try {
-      navigator.mediaSession.setActionHandler(action, handlers?.[action] ?? null);
+      navigator.mediaSession.setActionHandler(action, handlers[action]);
     } catch {
       // Action not supported by this browser.
     }
   }
-};
-
-/** Call from a user gesture: starting the media element requires one. */
-export const acquireMediaControls = (handlers: MediaControlHandlers) => {
-  if (!supported()) return;
-  if (!audio) {
-    audio = new Audio(silentWavUrl());
-    audio.loop = true;
+  if (owner) {
+    navigator.mediaSession.metadata = new MediaMetadata({ title: 'Conductor', artist: owner.title });
+    navigator.mediaSession.playbackState = 'playing';
+    playSilence();
+  } else {
+    audio.pause();
+    navigator.mediaSession.metadata = null;
+    navigator.mediaSession.playbackState = 'none';
   }
-  const element = audio;
-  // The OS can pause the element itself (phone call, Bluetooth disconnect).
-  // A late event from our own pause is ignored once playback has resumed.
-  element.onpause = () => {
-    if (element.paused) handlers.pause();
+};
+
+/**
+ * Take over the media keys until the returned release is called.
+ * Call from a user gesture: starting the media element requires one.
+ */
+export const acquireMediaControls = (handlers: MediaKeyHandlers): (() => void) => {
+  if (!supported()) return () => {};
+  if (!audio) {
+    const element = new Audio(silentWavUrl());
+    element.loop = true;
+    // Ignore the late event of our own pause once something played again.
+    element.onpause = () => {
+      if (element.paused) owners.at(-1)?.interrupted?.();
+    };
+    audio = element;
+  }
+  owners.push(handlers);
+  apply();
+  return () => {
+    const index = owners.indexOf(handlers);
+    if (index < 0) return;
+    owners.splice(index, 1);
+    if (index === owners.length) apply();
   };
-  navigator.mediaSession.metadata = new MediaMetadata({ title: 'Conductor', artist: 'Reading message aloud' });
-  setHandlers(handlers);
-  setMediaControlsState('playing');
-};
-
-export const setMediaControlsState = (state: 'playing' | 'paused') => {
-  if (!audio || !supported()) return;
-  navigator.mediaSession.playbackState = state;
-  if (state === 'playing') void audio.play().catch(() => {});
-  else audio.pause();
-};
-
-export const releaseMediaControls = () => {
-  if (!audio || !supported()) return;
-  audio.onpause = null;
-  audio.pause();
-  setHandlers(null);
-  navigator.mediaSession.metadata = null;
-  navigator.mediaSession.playbackState = 'none';
 };
