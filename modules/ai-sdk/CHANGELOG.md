@@ -1,5 +1,12 @@
 # @love-moon/ai-sdk
 
+## 0.18.3
+
+### Patch Changes
+
+- 816c3f2: Fix Claude quota showing `no anthropic-ratelimit-* headers on HTTP 404`: the probe model `claude-sonnet-4-5` was retired. The probe now uses `claude-haiku-4-5` and falls back to the next model on 404.
+- b8de7ec: Fix Kimi quota failing with `credential not readable: Unexpected non-whitespace character after JSON`: when kimi-cli's concurrent writes leave a stray tail on `kimi-code.json`, quota now reads the leading object and atomically repairs the file.
+
 ## 0.18.2
 
 ## 0.18.1

@@ -1,5 +1,14 @@
 # @love-moon/conductor-cli
 
+## 0.18.3
+
+### Patch Changes
+
+- Updated dependencies [816c3f2]
+- Updated dependencies [b8de7ec]
+  - @love-moon/ai-sdk@0.18.3
+  - @love-moon/conductor-sdk@0.18.3
+
 ## 0.18.2
 
 ### Patch Changes

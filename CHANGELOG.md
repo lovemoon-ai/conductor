@@ -18,6 +18,25 @@ the changesets per-package output, so the root file's entries match what
 npm consumers see in the package tarballs.
 This project follows [Semantic Versioning](https://semver.org/) where practical.
 
+## [0.18.3] - 2026-12-02
+
+### Released packages
+
+- `@love-moon/conductor-cli` `0.18.3`
+- `@love-moon/conductor-sdk` `0.18.3`
+- `@love-moon/ai-sdk` `0.18.3`
+- `@love-moon/app-sdk` `0.18.3`
+- `@love-moon/chat-web` `0.18.3`
+
+### Changes
+
+### Patch Changes
+
+- Updated dependencies [816c3f2]
+- Updated dependencies [b8de7ec]
+  - @love-moon/ai-sdk@0.18.3
+  - @love-moon/conductor-sdk@0.18.3
+
 ## [0.18.2] - 2026-11-30
 
 ### Released packages
