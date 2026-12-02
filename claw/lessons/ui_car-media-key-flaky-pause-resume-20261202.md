@@ -5,7 +5,10 @@ On an Android phone (Edge) connected to a car, the head unit's play/pause
 button paused and resumed a message being read aloud only some of the time.
 After the message finished, the button did nothing for Conductor.
 
-## Root cause
+## Root cause (suspected — not yet reproduced on the car)
+Inferred from the code and from how Chromium / Android route media keys. Update
+this section once the fix has been tried on the user's Android phone (Edge) and
+head unit.
 - Pausing speech also paused the silent `<audio>` element that holds the media
   session. A page with no playing media loses the media focus, so the next
   press could go to another app or nowhere.
@@ -14,7 +17,7 @@ After the message finished, the button did nothing for Conductor.
   is, and the OS maps PLAY_PAUSE from its own view of the session. When either
   view was stale, the press asked for the state we were already in and was a
   no-op.
-- Media controls were released when the message ended, so the key had no owner.
+- (Confirmed from the code.) Media controls were released when the message ended, so the key had no owner.
 
 ## Fix
 - `media-controls.ts`: the silent element keeps playing for as long as anyone

@@ -84,6 +84,12 @@ const apply = () => {
   }
 };
 
+/** Tests only: forget the element and every owner. */
+export const resetMediaControls = () => {
+  owners.length = 0;
+  audio = null;
+};
+
 /**
  * Take over the media keys until the returned release is called.
  * Call from a user gesture: starting the media element requires one.

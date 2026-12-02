@@ -917,6 +917,7 @@ function TaskScopedChatView({ taskId, autoFocusComposer = false }: ChatViewProps
     // Typed text + speech + attached files go out as one message; put back if not sent.
     onSend: (text) => sendDictation(() => messageInputRef.current, text, handleSend),
     onKeepText: continueDraftWith,
+    sendBlocked,
   });
   // The input box text a recording continues, shown in front of the live transcript.
   const [voiceDraft, setVoiceDraft] = useState('');
