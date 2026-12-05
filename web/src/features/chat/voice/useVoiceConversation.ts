@@ -18,9 +18,10 @@ import { TtsPrefetch } from './tts-prefetch';
  * (Doubao still flags pauses as `endpoint`; hands-free clients such as
  * glasses can use that later.)
  * A Bluetooth / car play-pause key works like the mic button, except that
- * while a reply is spoken it pauses / continues it, and while the AI is
- * working it answers "思考中". Key users cannot see the screen, so the key
- * beeps on start / send and speaks what it could not do.
+ * while a reply is spoken it pauses / continues it (a double press stops it
+ * and records), and while the AI is working it answers "思考中". Key users
+ * cannot see the screen, so the key beeps on start / send and speaks what it
+ * could not do.
  */
 export type VoicePhase = 'off' | 'starting' | 'recording' | 'recognizing' | 'waiting' | 'speaking' | 'idle';
 
@@ -35,6 +36,8 @@ const SEND_BLOCKED_TEXT = '当前不能发送';
 const MIC_NOT_READY_TEXT = '麦克风未就绪';
 /** A screen-off phone can hold the mic back; a key press must not wait forever. */
 const KEY_MIC_START_TIMEOUT_MS = 8_000;
+/** Two key presses this close while a reply is spoken: interrupt it and record. */
+const DOUBLE_PRESS_MS = 500;
 
 /** Short sine beep as 16-bit LE PCM at the TTS sample rate, faded to avoid clicks. */
 const beep = (hz: number, ms = 120) => {
@@ -106,6 +109,10 @@ export function useVoiceConversation(args: {
   const sayingRef = useRef(false);
   const releaseMediaKeysRef = useRef<() => void>(() => {});
   const mediaKeyRef = useRef<() => void>(() => {});
+  /** When the media key last paused a reply: a press soon after is a double press. */
+  const keyPausedAtRef = useRef(0);
+  /** The next recording was started by the media key: keep the key working while it records. */
+  const keyStartRef = useRef(false);
   const messagesRef = useRef(messages);
   const replyInProgressRef = useRef(replyInProgress);
   const sendBlockedRef = useRef(Boolean(args.sendBlocked));
@@ -305,6 +312,8 @@ export function useVoiceConversation(args: {
       return;
     }
     closeRecording();
+    const fromKey = keyStartRef.current;
+    keyStartRef.current = false;
     setError('');
     setPartial('');
     setPhase('starting');
@@ -350,7 +359,7 @@ export function useVoiceConversation(args: {
         else rec.pending.push(pcm);
         rec.chunks += 1;
         if (rec.chunks >= MAX_RECORDING_CHUNKS) finishRecording();
-      });
+      }, { avoidBluetooth: fromKey });
     } catch (err) {
       if (recRef.current === rec) toIdle(err instanceof Error ? err.message : 'Microphone unavailable');
       return;
@@ -467,33 +476,42 @@ export function useVoiceConversation(args: {
     }
   };
 
+  const recordFromKey = () => {
+    if (sendBlockedRef.current) {
+      void sayAloud(SEND_BLOCKED_TEXT);
+      return;
+    }
+    keyStartRef.current = true;
+    toggle();
+    playerRef.current?.push(beep(880)); // after toggle: an interrupted reply's stop would cut it
+    const rec = recRef.current;
+    setTimeout(() => {
+      if (rec && recRef.current === rec && phaseRef.current === 'starting') {
+        toIdle('Microphone did not start');
+        void sayAloud(MIC_NOT_READY_TEXT);
+      }
+    }, KEY_MIC_START_TIMEOUT_MS);
+  };
+
   mediaKeyRef.current = () => {
     const player = playerRef.current;
     switch (phaseRef.current) {
-      case 'idle': {
-        if (sendBlockedRef.current) {
-          void sayAloud(SEND_BLOCKED_TEXT);
-          return;
-        }
-        player?.push(beep(880));
-        toggle();
-        const rec = recRef.current;
-        setTimeout(() => {
-          if (rec && recRef.current === rec && phaseRef.current === 'starting') {
-            toIdle('Microphone did not start');
-            void sayAloud(MIC_NOT_READY_TEXT);
-          }
-        }, KEY_MIC_START_TIMEOUT_MS);
+      case 'idle':
+        recordFromKey();
         return;
-      }
       case 'recording':
         toggle();
         player?.push(beep(660));
         return;
       case 'speaking':
         if (!player) return;
+        if (pausedRef.current && Date.now() - keyPausedAtRef.current < DOUBLE_PRESS_MS) {
+          recordFromKey();
+          return;
+        }
         if (!pausedRef.current) {
           pausedRef.current = true;
+          keyPausedAtRef.current = Date.now();
           player.pause();
           return;
         }
