@@ -503,6 +503,7 @@ describe('useVoiceConversation', () => {
     expect(result.current.phase).toBe('speaking');
     await press('pause');
     expect(players[0].suspended).toBe(true);
+    vi.setSystemTime(Date.now() + 1_000); // slower than a double press
     await press('pause'); // the same key again continues
     expect(players[0].suspended).toBe(false);
     expect(result.current.phase).toBe('speaking');
@@ -521,6 +522,34 @@ describe('useVoiceConversation', () => {
     act(() => result.current.stop());
     expect(handlers.get('play')).toBeNull();
     expect(mediaSession.playbackState).toBe('none');
+  });
+
+  it('a key-started recording keeps off the Bluetooth mic, so the next press still sends', async () => {
+    const { press } = stubMediaKeys();
+    const hook = setup();
+    await enterIdle(hook);
+    expect(vi.mocked(startMicCapture).mock.lastCall?.[1]).toEqual({ avoidBluetooth: false });
+
+    await press('play');
+    expect(vi.mocked(startMicCapture).mock.lastCall?.[1]).toEqual({ avoidBluetooth: true });
+    act(() => hook.result.current.stop());
+  });
+
+  it('a double key press while a reply is spoken stops it and records', async () => {
+    const { press } = stubMediaKeys();
+    const hook = setup();
+    await talk(hook);
+    await act(async () => hook.rerender({ messages: [reply('old', '旧回复'), reply('r1', '好了。'), reply('r2', '还有。')], replyInProgress: true }));
+    expect(hook.result.current.phase).toBe('speaking');
+    const opened = mic.opened;
+
+    await press('pause');
+    expect(players[0].suspended).toBe(true);
+    await press('pause'); // the second press of a double press
+    expect(hook.result.current.phase).toBe('recording');
+    expect(mic.opened).toBe(opened + 1);
+    expect(players[0].suspended).toBe(false);
+    act(() => hook.result.current.stop());
   });
 
   it('a phone call or Bluetooth disconnect pauses the reply being spoken', async () => {
