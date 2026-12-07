@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { compressImageIfNeeded, isCompressibleImage } from './image-compression';
 
@@ -25,8 +25,6 @@ describe('isCompressibleImage', () => {
 });
 
 describe('compressImageIfNeeded', () => {
-  // jsdom never loads blob images; size probing falls back to a plain decode.
-  beforeEach(() => vi.stubGlobal('Image', undefined));
   afterEach(() => vi.unstubAllGlobals());
 
   it('returns the original for a non-image', async () => {
@@ -98,31 +96,84 @@ describe('compressImageIfNeeded', () => {
     expect(await compressImageIfNeeded(original)).toBe(original);
   });
 
-  it('decodes a large photo straight to a capped size to keep memory low', async () => {
-    // A low-memory phone tab crashes (and reloads, losing the pick) on a full-size decode.
-    class FakeImage {
-      naturalWidth = 4000;
-      naturalHeight = 3000;
-      onload: (() => void) | null = null;
-      set src(_value: string) { queueMicrotask(() => this.onload?.()); }
-    }
-    vi.stubGlobal('Image', FakeImage);
-    vi.stubGlobal('URL', { createObjectURL: () => 'blob:x', revokeObjectURL: vi.fn() });
-    const bitmap = vi.fn(async () => ({ width: 2048, height: 1536, close: vi.fn() }));
-    vi.stubGlobal('createImageBitmap', bitmap);
-    const canvas = {
-      width: 0,
-      height: 0,
-      getContext: () => ({ clearRect: vi.fn(), drawImage: vi.fn() }),
-      toBlob: (cb: (blob: Blob) => void) => cb(new Blob([new Uint8Array(500 * 1024)], { type: 'image/webp' })),
+  describe('decode size on low-memory devices', () => {
+    afterEach(() => vi.useRealTimers());
+
+    // An <img> reporting a 4000x3000 photo; `load: false` never settles.
+    const stubImage = ({ load = true } = {}) => {
+      class FakeImage {
+        naturalWidth = 4000;
+        naturalHeight = 3000;
+        onload: (() => void) | null = null;
+        set src(_value: string) { if (load) queueMicrotask(() => this.onload?.()); }
+      }
+      vi.stubGlobal('Image', FakeImage);
+      vi.stubGlobal('URL', { createObjectURL: () => 'blob:x', revokeObjectURL: vi.fn() });
     };
-    vi.stubGlobal('document', { createElement: () => canvas });
-    vi.stubGlobal('HTMLCanvasElement', class {});
+    const stubDevice = (deviceMemory: number | undefined, coarsePointer = false) => {
+      vi.stubGlobal('navigator', { deviceMemory });
+      vi.stubGlobal('matchMedia', () => ({ matches: coarsePointer }));
+    };
+    const stubEncoder = () => {
+      const bitmap = vi.fn(async () => ({ width: 2048, height: 1536, close: vi.fn() }));
+      vi.stubGlobal('createImageBitmap', bitmap);
+      vi.stubGlobal('document', {
+        createElement: () => ({
+          width: 0,
+          height: 0,
+          getContext: () => ({ clearRect: vi.fn(), drawImage: vi.fn() }),
+          toBlob: (cb: (blob: Blob) => void) => cb(new Blob([new Uint8Array(500 * 1024)], { type: 'image/webp' })),
+        }),
+      });
+      vi.stubGlobal('HTMLCanvasElement', class {});
+      return bitmap;
+    };
+    const photo = () => makeFile('IMG_1.jpg', 'image/jpeg', 5 * 1024 * 1024);
 
-    const result = await compressImageIfNeeded(makeFile('IMG_1.jpg', 'image/jpeg', 5 * 1024 * 1024));
+    it('caps the decode to a 2048px long edge on a low-memory phone', async () => {
+      // A full-size decode crashes such a tab, reloading the page and losing the pick.
+      stubImage();
+      stubDevice(2);
+      const bitmap = stubEncoder();
 
-    expect(bitmap).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ resizeWidth: 2048 }));
-    expect(result.type).toBe('image/webp');
-    expect(canvas.width).toBe(2048);
+      const result = await compressImageIfNeeded(photo());
+
+      expect(bitmap).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ resizeWidth: 2048 }));
+      expect(result.type).toBe('image/webp');
+    });
+
+    it('treats a touch device without deviceMemory (iOS) as low-memory', async () => {
+      stubImage();
+      stubDevice(undefined, true);
+      const bitmap = stubEncoder();
+
+      await compressImageIfNeeded(photo());
+
+      expect(bitmap).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ resizeWidth: 2048 }));
+    });
+
+    it('keeps full resolution on a desktop so screenshots stay legible', async () => {
+      stubImage();
+      stubDevice(8);
+      const bitmap = stubEncoder();
+
+      await compressImageIfNeeded(photo());
+
+      expect(bitmap).toHaveBeenCalledWith(expect.anything(), expect.not.objectContaining({ resizeWidth: expect.anything() }));
+    });
+
+    it('falls back to a plain decode when the size probe never settles', async () => {
+      vi.useFakeTimers();
+      stubImage({ load: false });
+      stubDevice(2);
+      const bitmap = stubEncoder();
+
+      const pending = compressImageIfNeeded(photo());
+      await vi.advanceTimersByTimeAsync(3000);
+      const result = await pending;
+
+      expect(bitmap).toHaveBeenCalledWith(expect.anything(), expect.not.objectContaining({ resizeWidth: expect.anything() }));
+      expect(result.type).toBe('image/webp');
+    });
   });
 });

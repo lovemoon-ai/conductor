@@ -15,10 +15,11 @@ const OUTPUT_TYPE = 'image/webp';
 const QUALITY_STEPS = [0.82, 0.7, 0.6, 0.5, 0.4];
 const MIN_SCALE = 0.4;
 const MAX_SOURCE_PIXELS = 40_000_000; // ~40MP guard against decoding absurd inputs
-// Decode straight to this long edge: a full-size phone photo bitmap plus its
-// canvas can exceed what a low-memory Android tab survives, and the renderer
-// crash reloads the page, silently dropping the picked file.
-const MAX_DECODE_EDGE = 2048;
+// On low-memory devices, decode straight to this long edge: a full-size phone
+// photo bitmap plus its canvas can exceed what the tab survives, and the
+// renderer crash reloads the page, silently dropping the picked file.
+const LOW_MEMORY_DECODE_EDGE = 2048;
+const IMAGE_SIZE_TIMEOUT_MS = 3000;
 
 // GIF is intentionally excluded: it is a native image type but usually animated.
 const COMPRESSIBLE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
@@ -50,19 +51,28 @@ const readImageSize = (file: File): Promise<{ width: number; height: number } | 
     }
     const url = URL.createObjectURL(file);
     const image = new Image();
-    // A load that never settles must not leave the pick hanging.
-    const timer = setTimeout(() => done(null), 3000);
     const done = (size: { width: number; height: number } | null) => {
       clearTimeout(timer);
       URL.revokeObjectURL(url);
       resolve(size);
     };
+    // A load that never settles must not leave the pick hanging.
+    const timer = setTimeout(() => done(null), IMAGE_SIZE_TIMEOUT_MS);
     image.onload = () => done(image.naturalWidth && image.naturalHeight
       ? { width: image.naturalWidth, height: image.naturalHeight }
       : null);
     image.onerror = () => done(null);
     image.src = url;
   });
+
+// Desktops keep full resolution (screenshots stay legible). deviceMemory is
+// Chromium-only, so without it a touch-first device is treated as constrained.
+const isLowMemoryDevice = (): boolean => {
+  if (typeof navigator === 'undefined') return false;
+  const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+  if (typeof memory === 'number') return memory <= 4;
+  return typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+};
 
 const withWebpExtension = (name: string): string => {
   const base = name.replace(/\.[^./\\]+$/, '');
@@ -71,7 +81,9 @@ const withWebpExtension = (name: string): string => {
 
 /**
  * Re-encode an image to WebP no larger than `targetBytes`, preferring quality
- * reduction and only downscaling when quality alone is not enough. Returns the
+ * reduction and only downscaling when quality alone is not enough. On
+ * low-memory devices the decode itself is first capped to a 2048px long edge.
+ * Returns the
  * original File when compression is unnecessary, unsupported, or unhelpful.
  */
 export async function compressImageIfNeeded(
@@ -90,12 +102,12 @@ export async function compressImageIfNeeded(
 
   let bitmap: ImageBitmap | null = null;
   try {
-    const size = await readImageSize(file);
+    const size = isLowMemoryDevice() ? await readImageSize(file) : null;
     if (size && size.width * size.height > MAX_SOURCE_PIXELS) return file;
-    const decodeScale = size ? Math.min(1, MAX_DECODE_EDGE / Math.max(size.width, size.height)) : 1;
+    const decodeScale = size ? Math.min(1, LOW_MEMORY_DECODE_EDGE / Math.max(size.width, size.height)) : 1;
     bitmap = await createImageBitmap(file, {
       imageOrientation: 'from-image',
-      ...(decodeScale < 1 ? { resizeWidth: Math.round(size!.width * decodeScale), resizeQuality: 'high' } : {}),
+      ...(size && decodeScale < 1 ? { resizeWidth: Math.round(size.width * decodeScale), resizeQuality: 'high' } : {}),
     } as ImageBitmapOptions);
     if (bitmap.width * bitmap.height > MAX_SOURCE_PIXELS) return file;
 

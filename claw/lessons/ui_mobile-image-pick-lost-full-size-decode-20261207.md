@@ -17,10 +17,16 @@ Desktop has the memory, so it never reproduced there. Small images (< 1 MB)
 skip compression, which is why some phone uploads earlier that day worked.
 
 ## Fix
-Read only the image header (`<img>` naturalWidth/Height, 3 s timeout) and
-decode straight to a long edge of 2048 px via `createImageBitmap`'s
-`resizeWidth`. Peak memory drops ~4×, and the first WebP encode is usually
-already under the 1 MB target.
+On low-memory devices (`navigator.deviceMemory <= 4`, or a coarse-pointer
+device when deviceMemory is unavailable, e.g. iOS), read only the image size
+(`<img>` naturalWidth/Height, 3 s timeout, else the old full decode) and decode
+to a 2048 px long edge via `createImageBitmap`'s `resizeWidth`. This shrinks
+the retained bitmap and canvas (~48 MB + 48 MB → ~12 MB + 12 MB for 12 MP) and
+usually needs a single WebP encode instead of up to ~25; Chromium may still
+decode full size transiently, so this mitigates rather than guarantees. Desktops
+keep full resolution so high-res screenshots stay legible. If a phone still
+cold-starts after picking, the OS is killing the tab while the picker is open,
+and the remaining lever is the page's own memory (e.g. the 1.9 MB task list).
 
 ## Avoid next time
 - Browser-side media processing must budget memory for low-end phones: never
