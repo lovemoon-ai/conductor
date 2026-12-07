@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { compressImageIfNeeded, isCompressibleImage } from './image-compression';
 
@@ -25,6 +25,8 @@ describe('isCompressibleImage', () => {
 });
 
 describe('compressImageIfNeeded', () => {
+  // jsdom never loads blob images; size probing falls back to a plain decode.
+  beforeEach(() => vi.stubGlobal('Image', undefined));
   afterEach(() => vi.unstubAllGlobals());
 
   it('returns the original for a non-image', async () => {
@@ -94,5 +96,33 @@ describe('compressImageIfNeeded', () => {
 
     const original = makeFile('photo.jpg', 'image/jpeg', 2 * 1024 * 1024);
     expect(await compressImageIfNeeded(original)).toBe(original);
+  });
+
+  it('decodes a large photo straight to a capped size to keep memory low', async () => {
+    // A low-memory phone tab crashes (and reloads, losing the pick) on a full-size decode.
+    class FakeImage {
+      naturalWidth = 4000;
+      naturalHeight = 3000;
+      onload: (() => void) | null = null;
+      set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+    }
+    vi.stubGlobal('Image', FakeImage);
+    vi.stubGlobal('URL', { createObjectURL: () => 'blob:x', revokeObjectURL: vi.fn() });
+    const bitmap = vi.fn(async () => ({ width: 2048, height: 1536, close: vi.fn() }));
+    vi.stubGlobal('createImageBitmap', bitmap);
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: () => ({ clearRect: vi.fn(), drawImage: vi.fn() }),
+      toBlob: (cb: (blob: Blob) => void) => cb(new Blob([new Uint8Array(500 * 1024)], { type: 'image/webp' })),
+    };
+    vi.stubGlobal('document', { createElement: () => canvas });
+    vi.stubGlobal('HTMLCanvasElement', class {});
+
+    const result = await compressImageIfNeeded(makeFile('IMG_1.jpg', 'image/jpeg', 5 * 1024 * 1024));
+
+    expect(bitmap).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ resizeWidth: 2048 }));
+    expect(result.type).toBe('image/webp');
+    expect(canvas.width).toBe(2048);
   });
 });

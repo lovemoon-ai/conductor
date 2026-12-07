@@ -15,6 +15,10 @@ const OUTPUT_TYPE = 'image/webp';
 const QUALITY_STEPS = [0.82, 0.7, 0.6, 0.5, 0.4];
 const MIN_SCALE = 0.4;
 const MAX_SOURCE_PIXELS = 40_000_000; // ~40MP guard against decoding absurd inputs
+// Decode straight to this long edge: a full-size phone photo bitmap plus its
+// canvas can exceed what a low-memory Android tab survives, and the renderer
+// crash reloads the page, silently dropping the picked file.
+const MAX_DECODE_EDGE = 2048;
 
 // GIF is intentionally excluded: it is a native image type but usually animated.
 const COMPRESSIBLE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
@@ -34,6 +38,30 @@ export function isCompressibleImage(file: File): boolean {
 const canvasToBlob = (canvas: HTMLCanvasElement, quality: number): Promise<Blob | null> =>
   new Promise((resolve) => {
     canvas.toBlob((blob) => resolve(blob), OUTPUT_TYPE, quality);
+  });
+
+// Header-only read of the image size (no pixel decode), so the real decode can
+// be capped. Resolves null when the browser cannot load it as an <img>.
+const readImageSize = (file: File): Promise<{ width: number; height: number } | null> =>
+  new Promise((resolve) => {
+    if (typeof Image === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      resolve(null);
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    // A load that never settles must not leave the pick hanging.
+    const timer = setTimeout(() => done(null), 3000);
+    const done = (size: { width: number; height: number } | null) => {
+      clearTimeout(timer);
+      URL.revokeObjectURL(url);
+      resolve(size);
+    };
+    image.onload = () => done(image.naturalWidth && image.naturalHeight
+      ? { width: image.naturalWidth, height: image.naturalHeight }
+      : null);
+    image.onerror = () => done(null);
+    image.src = url;
   });
 
 const withWebpExtension = (name: string): string => {
@@ -62,7 +90,13 @@ export async function compressImageIfNeeded(
 
   let bitmap: ImageBitmap | null = null;
   try {
-    bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' } as ImageBitmapOptions);
+    const size = await readImageSize(file);
+    if (size && size.width * size.height > MAX_SOURCE_PIXELS) return file;
+    const decodeScale = size ? Math.min(1, MAX_DECODE_EDGE / Math.max(size.width, size.height)) : 1;
+    bitmap = await createImageBitmap(file, {
+      imageOrientation: 'from-image',
+      ...(decodeScale < 1 ? { resizeWidth: Math.round(size!.width * decodeScale), resizeQuality: 'high' } : {}),
+    } as ImageBitmapOptions);
     if (bitmap.width * bitmap.height > MAX_SOURCE_PIXELS) return file;
 
     const canvas = document.createElement('canvas');
