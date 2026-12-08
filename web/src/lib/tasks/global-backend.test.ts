@@ -14,10 +14,14 @@ vi.mock("@/lib/user-preferences", () => ({
 vi.mock("@/lib/auth/service", () => ({
   ensureDefaultProject: vi.fn(),
 }));
+vi.mock("@/lib/realtime/remote-exec", () => ({
+  requestRemoteExec: vi.fn(),
+}));
 
 const { db } = await import("@/lib/db");
 const { getGlobalAiBackends } = await import("@/lib/user-preferences");
 const { ensureDefaultProject } = await import("@/lib/auth/service");
+const { requestRemoteExec } = await import("@/lib/realtime/remote-exec");
 const {
   isGlobalBackendAgentHost,
   readGlobalBackendRequest,
@@ -162,6 +166,7 @@ describe("resolveGlobalBackendMount", () => {
     findSiblings.mockResolvedValue([sibling]);
     findShares.mockReset();
     findShares.mockResolvedValue([]);
+    vi.mocked(requestRemoteExec).mockReset();
   });
 
   it("refuses a daemon_share token with 403", async () => {
@@ -199,6 +204,52 @@ describe("resolveGlobalBackendMount", () => {
         status: 409,
       });
     }
+  });
+
+  it("works in the picked daemon's home for the unbound default project", async () => {
+    vi.mocked(requestRemoteExec).mockResolvedValueOnce({
+      ok: true,
+      action: "exec",
+      result: { workspace: "/Users/a", status: "completed" },
+    });
+    const result = await resolve({ project: defaultProject, codeHost: "macmini" });
+    expect(requestRemoteExec).toHaveBeenCalledWith(expect.objectContaining({
+      userId: "user-1",
+      agentHost: "macmini",
+      action: "exec",
+    }));
+    expect(result).toEqual({
+      mountProject: defaultProject,
+      secondProjectId: null,
+      agentHost: "ubuntu",
+      backend: "codex",
+      localClonePath: null,
+      remoteWorktree: null,
+      remoteWorkspace: { host: "macmini", projectId: "proj-default", repoRoot: "/Users/a", workspacePath: "/Users/a" },
+      metadata: { globalBackend: { host: "ubuntu", backend: "codex" } },
+    });
+  });
+
+  it("refuses the default project when its daemon's home cannot be resolved", async () => {
+    vi.mocked(requestRemoteExec).mockResolvedValueOnce({ ok: false, reason: "timeout", message: "daemon did not respond" });
+    expect(await resolve({ project: defaultProject, codeHost: "macmini" })).toEqual({
+      error: "Could not resolve a working directory on macmini: daemon did not respond",
+      status: 409,
+    });
+  });
+
+  it("uses codeHost only for the default project", async () => {
+    const unbound = { ...project, id: "proj-x", daemonHost: null, workspacePath: null } as unknown as Project;
+    expect(await resolve({ project: unbound, codeHost: "macmini" })).toMatchObject({ status: 409 });
+    // A bound project ignores it.
+    expect(await resolve({ codeHost: "elsewhere" })).toMatchObject({
+      remoteWorkspace: { host: "macmini" },
+    });
+    expect(requestRemoteExec).not.toHaveBeenCalled();
+  });
+
+  it("treats the default project on the AI's own daemon as a local task", async () => {
+    expect(await resolve({ project: defaultProject, codeHost: "ubuntu" })).toEqual({ local: true });
   });
 
   it("treats the project's own daemon as a local task", async () => {

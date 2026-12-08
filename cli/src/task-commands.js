@@ -643,8 +643,8 @@ export function hasExtendedCreateOptions(argv) {
 export function buildExtendedCreateBody(argv, deps, projectId, title) {
   const globalBackend = parseGlobalBackend(argv.globalBackend);
   const agents = parseAgents(argv.agent);
-  if (globalBackend && (agents.length || trimmed(argv.daemonHost))) {
-    throw argsError("--global-backend cannot be combined with --agent or --daemon-host");
+  if (globalBackend && agents.length) {
+    throw argsError("--global-backend cannot be combined with --agent");
   }
   if (globalBackend && trimmed(argv.backend) && trimmed(argv.backend) !== globalBackend.backend) {
     throw argsError(
@@ -660,12 +660,13 @@ export function buildExtendedCreateBody(argv, deps, projectId, title) {
     ...(argv.parentTaskId ? { parentTaskId: String(argv.parentTaskId) } : {}),
     metadata,
   };
+  // With --global-backend, --daemon-host names the default project's code daemon.
+  if (trimmed(argv.daemonHost)) body.agentHost = trimmed(argv.daemonHost);
   if (globalBackend) {
     body.globalBackend = globalBackend;
     body.backendType = globalBackend.backend;
-  } else {
-    if (trimmed(argv.daemonHost)) body.agentHost = trimmed(argv.daemonHost);
-    if (trimmed(argv.backend)) body.backendType = trimmed(argv.backend);
+  } else if (trimmed(argv.backend)) {
+    body.backendType = trimmed(argv.backend);
   }
   if (agents.length) body.agents = agents;
   if (argv.worktree) body.launchConfig = { worktree: true };

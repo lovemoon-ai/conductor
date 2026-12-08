@@ -815,32 +815,37 @@ describe('CreateTaskDialog', () => {
       ];
     });
 
-    it('in the default project, picking a global backend selects its daemon and backend', async () => {
+    it('in the default project, a global backend runs the AI elsewhere and works on the picked daemon', async () => {
       projectsState = { projects: [{ id: 'project-default', name: 'Default', isDefault: true }] };
       globalBackendsState.backends = [
-        { host: 'daemon-b', backend: 'gpt' },
+        { host: 'daemon-a', backend: 'claude' },
         { host: 'daemon-c', backend: 'claude' },
       ];
       createTaskMock.mockResolvedValue({ id: 'task-default-global' });
       render(<CreateTaskDialog open onClose={() => {}} />);
-      const group = within(await screen.findByLabelText('AI backend')).getByRole('group', { name: 'Global' });
+      fireEvent.change(await screen.findByLabelText('Device'), { target: { value: 'daemon-b' } });
+      const group = within(screen.getByLabelText('AI backend')).getByRole('group', { name: 'Global' });
       const options = within(group).getAllByRole('option') as HTMLOptionElement[];
       expect(options.map((option) => option.textContent)).toEqual([
-        'gpt @ daemon-b',
+        'claude @ daemon-a',
         'claude @ daemon-c — daemon-c is offline',
       ]);
       expect(options.map((option) => option.disabled)).toEqual([false, true]);
 
-      fireEvent.change(screen.getByLabelText('AI backend'), { target: { value: 'global:daemon-b\u0000gpt' } });
+      fireEvent.change(screen.getByLabelText('AI backend'), { target: { value: 'global:daemon-a\u0000claude' } });
+      expect(screen.getByText('AI runs on daemon-a and works on daemon-b through conductor remote.')).toBeInTheDocument();
       fireEvent.change(screen.getByLabelText('Task title'), { target: { value: 'Default global' } });
       fireEvent.click(screen.getByRole('button', { name: 'Create AI Task' }));
       await waitFor(() => expect(createTaskMock).toHaveBeenCalledTimes(1));
-      const input = createTaskMock.mock.calls[0][0];
-      expect(input).toMatchObject({ projectId: 'project-default', agentHost: 'daemon-b', backendType: 'gpt' });
-      expect(input.globalBackend).toBeUndefined();
+      expect(createTaskMock.mock.calls[0][0]).toMatchObject({
+        projectId: 'project-default',
+        agentHost: 'daemon-b',
+        backendType: 'claude',
+        globalBackend: { host: 'daemon-a', backend: 'claude' },
+      });
     });
 
-    it('disables a shared global backend in the default project instead of turning it into a local task', async () => {
+    it('offers a shared global backend in the default project while code stays on an own daemon', async () => {
       projectsState = { projects: [{ id: 'project-default', name: 'Default', isDefault: true }] };
       agentsState.agents = [
         ...agentsState.agents,
@@ -849,11 +854,11 @@ describe('CreateTaskDialog', () => {
       globalBackendsState.backends = [{ host: 'borrowed', backend: 'claude' }];
 
       render(<CreateTaskDialog open onClose={() => {}} />);
-
-      const option = within(await screen.findByLabelText('AI backend')).getByRole('option', {
-        name: 'claude @ borrowed — borrowed is shared with you; choose your own daemon for task code',
+      fireEvent.change(await screen.findByLabelText('Device'), { target: { value: 'daemon-b' } });
+      const option = within(screen.getByLabelText('AI backend')).getByRole('option', {
+        name: 'claude @ borrowed',
       }) as HTMLOptionElement;
-      expect(option).toBeDisabled();
+      expect(option).not.toBeDisabled();
     });
 
     it('greys out an AI daemon whose conductor is too old to be a global backend', () => {
@@ -1021,24 +1026,22 @@ describe('CreateTaskDialog', () => {
       expect(screen.getByRole('button', { name: 'Create AI Task' })).toBeDisabled();
     });
 
-    it('in the default project, keeps Create disabled until a backend is picked on a daemon without one', async () => {
+    it('in the default project, defaults to a global AI when the picked daemon advertises no backends', async () => {
       projectsState = { projects: [{ id: 'project-default', name: 'Default', isDefault: true }] };
       agentsState.agents = [
-        { id: 'daemon-0', host: 'empty', supportedBackends: [], capabilities: [] },
+        { id: 'daemon-0', host: 'empty', supportedBackends: [], capabilities: ['remote_exec', 'remote_file'] },
         ...agentsState.agents,
       ];
       globalBackendsState.backends = [{ host: 'daemon-a', backend: 'claude' }];
       createTaskMock.mockResolvedValue({ id: 'task-default-empty' });
       render(<CreateTaskDialog open onClose={() => {}} />);
-      fireEvent.change(await screen.findByLabelText('Task title'), { target: { value: 'Pick AI' } });
-      expect(screen.getByRole('button', { name: 'Create AI Task' })).toBeDisabled();
-
-      fireEvent.change(screen.getByLabelText('AI backend'), { target: { value: 'global:daemon-a\u0000claude' } });
+      expect(await screen.findByLabelText('AI backend')).toHaveValue('global:daemon-a\u0000claude');
+      fireEvent.change(screen.getByLabelText('Task title'), { target: { value: 'Pick AI' } });
       fireEvent.click(screen.getByRole('button', { name: 'Create AI Task' }));
       await waitFor(() => expect(createTaskMock).toHaveBeenCalledWith(expect.objectContaining({
         projectId: 'project-default',
-        agentHost: 'daemon-a',
-        backendType: 'claude',
+        agentHost: 'empty',
+        globalBackend: { host: 'daemon-a', backend: 'claude' },
       })));
     });
   });

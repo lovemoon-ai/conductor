@@ -647,6 +647,7 @@ export async function POST(request: NextRequest) {
       request: globalBackendRequest,
       worktree: isTaskWorktreeRequested(requestedLaunchConfig),
       connectedAgents: realtimeHub.getAgentsForUser(user.id) as ConnectedAgent[],
+      codeHost: normalizeOptionalString(readBodyField(normalizedBody, "agent_host", "agentHost")),
     });
     if ("error" in resolvedMount) {
       return NextResponse.json({ error: resolvedMount.error }, { status: resolvedMount.status });
