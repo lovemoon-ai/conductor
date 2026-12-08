@@ -351,31 +351,35 @@ export function CreateTaskDialog({
   const selectedProjectSupportsWorktree = Boolean(projectRepoRoot);
   const canCreateTaskWorktree = selectedProjectSupportsWorktree;
   const createWorktree = canCreateTaskWorktree ? requestedCreateWorktree : false;
-  // RFC 0041: global backends from settings, for a project bound to a daemon.
+  const hasReadyProjectBinding = isDefaultProject || Boolean(boundDaemonHost);
+  const boundDaemonAgent = isBoundProject
+    ? daemons.find((agent) => agent.host === boundDaemonHost) ?? null
+    : null;
+  const boundDaemonOnline = isBoundProject ? Boolean(boundDaemonAgent) : true;
+  const boundBindingLabel = boundDaemonHost ? formatBindingLabel(boundDaemonHost, boundWorkspacePath) : null;
+  const daemonScope = isMergedGroup && mergedGroupDaemonOptions
+    ? mergedGroupDaemonOptions
+      .map((entry) => entry.agent)
+      .filter((agent): agent is NonNullable<typeof agent> => Boolean(agent))
+    : isBoundProject
+      ? (boundDaemonAgent ? [boundDaemonAgent] : [])
+      : daemons;
+  const eligibleDaemons = daemonScope;
+  const agentHost = useMemo(() => {
+    if (isMergedGroup || isBoundProject) {
+      return boundDaemonHost ?? '';
+    }
+    return requestedAgentHost && eligibleDaemons.some((daemon) => daemon.host === requestedAgentHost)
+      ? requestedAgentHost
+      : (eligibleDaemons[0]?.host || '');
+  }, [boundDaemonHost, eligibleDaemons, isBoundProject, isMergedGroup, requestedAgentHost]);
+  // RFC 0041: global backends from settings, run against the code daemon.
   // The project's own daemon is not listed (its backends already are); the
   // rest are shown greyed out with the reason when they cannot run now.
-  // The default project has no code daemon: a global backend there is just a
-  // shortcut that picks its daemon and backend for an ordinary task.
-  const codeHost = (isMergedGroup || isBoundProject) ? boundDaemonHost : null;
+  // The default project's code daemon is the one picked in the dialog.
+  const codeHost = (isMergedGroup || isBoundProject) ? boundDaemonHost : agentHost || null;
   const globalBackendOptions = useMemo(() => {
-    if (!codeHost) {
-      if (!isDefaultProject) return [];
-      return globalBackends.map((entry) => {
-        const agent = daemons.find((daemon) => daemon.host === entry.host) ?? null;
-        return {
-          key: globalAiBackendKey(entry),
-          entry,
-          label: `${entry.backend} @ ${entry.host}`,
-          disabledReason: !agent
-            ? `${entry.host} is offline`
-            : agent.shared
-              ? `${entry.host} is shared with you; choose your own daemon for task code`
-              : !(agent.supportedBackends ?? []).includes(entry.backend)
-                ? `${entry.backend} is not available on ${entry.host}`
-                : null,
-        };
-      });
-    }
+    if (!codeHost) return [];
     const codeAgent = daemons.find((daemon) => daemon.host === codeHost) ?? null;
     return globalBackends
       .filter((entry) => entry.host !== codeHost)
@@ -403,29 +407,7 @@ export function CreateTaskDialog({
           disabledReason,
         };
       });
-  }, [codeHost, daemons, globalBackends, isDefaultProject]);
-  const hasReadyProjectBinding = isDefaultProject || Boolean(boundDaemonHost);
-  const boundDaemonAgent = isBoundProject
-    ? daemons.find((agent) => agent.host === boundDaemonHost) ?? null
-    : null;
-  const boundDaemonOnline = isBoundProject ? Boolean(boundDaemonAgent) : true;
-  const boundBindingLabel = boundDaemonHost ? formatBindingLabel(boundDaemonHost, boundWorkspacePath) : null;
-  const daemonScope = isMergedGroup && mergedGroupDaemonOptions
-    ? mergedGroupDaemonOptions
-      .map((entry) => entry.agent)
-      .filter((agent): agent is NonNullable<typeof agent> => Boolean(agent))
-    : isBoundProject
-      ? (boundDaemonAgent ? [boundDaemonAgent] : [])
-      : daemons;
-  const eligibleDaemons = daemonScope;
-  const agentHost = useMemo(() => {
-    if (isMergedGroup || isBoundProject) {
-      return boundDaemonHost ?? '';
-    }
-    return requestedAgentHost && eligibleDaemons.some((daemon) => daemon.host === requestedAgentHost)
-      ? requestedAgentHost
-      : (eligibleDaemons[0]?.host || '');
-  }, [boundDaemonHost, eligibleDaemons, isBoundProject, isMergedGroup, requestedAgentHost]);
+  }, [codeHost, daemons, globalBackends]);
   const selectedAgent = agentHost
     ? eligibleDaemons.find((agent) => agent.host === agentHost) ?? null
     : null;
@@ -512,6 +494,8 @@ export function CreateTaskDialog({
           ? {
             globalBackend: selectedGlobalBackend.entry,
             backendType: selectedGlobalBackend.entry.backend,
+            // The default project has no daemon of its own: name the code daemon.
+            ...(isDefaultProject ? { agentHost } : {}),
           }
           : {
             agentHost: agentHost || undefined,
@@ -727,11 +711,7 @@ export function CreateTaskDialog({
                         value={selectedGlobalBackend ? `global:${selectedGlobalBackend.key}` : backendType}
                         onChange={(e) => {
                           const { value } = e.target;
-                          const globalOption = globalBackendOptions.find((option) => `global:${option.key}` === value);
-                          if (globalOption && !codeHost) {
-                            dispatch({ type: 'set-agent-host', agentHost: globalOption.entry.host });
-                            dispatch({ type: 'set-backend', backendType: globalOption.entry.backend });
-                          } else if (value.startsWith('global:')) {
+                          if (value.startsWith('global:')) {
                             dispatch({ type: 'set-global-backend', globalBackendKey: value.slice('global:'.length) });
                           } else {
                             dispatch({ type: 'set-backend', backendType: value });

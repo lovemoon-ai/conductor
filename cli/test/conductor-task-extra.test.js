@@ -358,6 +358,19 @@ describe("conductor task create / resume / list extensions", () => {
     assert.deepEqual(calls[0].body.launchConfig, { worktree: true });
   });
 
+  it("create --global-backend with --daemon-host sends the code daemon as agentHost", async () => {
+    const { deps } = sdkDeps();
+    const { code, err, calls } = await runWithFetch(
+      main,
+      ["create", "--title", "G", "--global-backend", "claude@l20", "--daemon-host", "mac"],
+      { "POST /api/tasks": { id: "t7", title: "G" } },
+      deps,
+    );
+    assert.equal(code, 0, err);
+    assert.deepEqual(calls[0].body.globalBackend, { host: "l20", backend: "claude" });
+    assert.equal(calls[0].body.agentHost, "mac");
+  });
+
   it("create still accepts the older <host>:<backend> form and rejects a malformed one", async () => {
     const { deps } = sdkDeps();
     const legacy = await runWithFetch(

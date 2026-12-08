@@ -7,6 +7,7 @@ import * as authService from "@/lib/auth/service";
 const countActiveScheduledMessagesForTasksMock = vi.hoisted(() => vi.fn());
 const mergeRelatedTaskCardGroupMock = vi.hoisted(() => vi.fn());
 const getGlobalAiBackendsMock = vi.hoisted(() => vi.fn());
+const requestRemoteExecMock = vi.hoisted(() => vi.fn());
 const resolveProjectAgentsRegistryMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/realtime/hub", () => ({
@@ -23,6 +24,10 @@ vi.mock("@/lib/realtime/hub", () => ({
     notifyTaskStatus: vi.fn(),
     broadcastToUser: vi.fn(),
   },
+}));
+
+vi.mock("@/lib/realtime/remote-exec", () => ({
+  requestRemoteExec: requestRemoteExecMock,
 }));
 
 vi.mock("@/lib/realtime/agent-outbox", () => ({
@@ -3889,6 +3894,30 @@ describe("/api/tasks", () => {
         expect(firstMessage.content).toContain("[conductor:remote-workspace]");
         expect(firstMessage.content).not.toContain("git worktree add");
         expect(firstMessage.content).not.toContain("READ-ONLY copy");
+      });
+
+      it("runs a default-project task's AI on the global backend against the picked daemon's home", async () => {
+        mockPrismaQuery(db.project.findFirst).mockImplementation(async ({ where }: any) =>
+          where?.id === "proj-default" ? (defaultProject as any) : null,
+        );
+        requestRemoteExecMock.mockResolvedValueOnce({ ok: true, action: "exec", result: { workspace: "/home/b" } });
+        const response = await postGlobal({ project_id: "proj-default" });
+        expect(response.status).toBe(200);
+        expect(requestRemoteExecMock).toHaveBeenCalledWith(expect.objectContaining({ agentHost: "daemon-b" }));
+
+        const created = createdData();
+        expect(created.projectId).toBe("proj-default");
+        expect(created.secondProjectId).toBeFalsy();
+        expect(created.agentHost).toBe("daemon-a");
+        const launchConfig = JSON.parse(created.launchConfig);
+        expect(launchConfig.cwd).toBeUndefined();
+        expect(launchConfig.remoteWorkspace).toEqual({
+          host: "daemon-b",
+          projectId: "proj-default",
+          repoRoot: "/home/b",
+          workspacePath: "/home/b",
+        });
+        expect(JSON.parse(created.metadata).globalBackend).toEqual({ host: "daemon-a", backend: "claude" });
       });
 
       it("treats a global backend on the project's own daemon as an ordinary local task", async () => {

@@ -16,6 +16,7 @@ import { db } from "@/lib/db";
 import { ensureDefaultProject } from "@/lib/auth/service";
 import { canMergeProjectsByFields } from "@/lib/projects/grouping";
 import { isConductorFireHost } from "@/lib/subscription/plan-limits";
+import { requestRemoteExec } from "@/lib/realtime/remote-exec";
 import { getGlobalAiBackends, type GlobalAiBackend } from "@/lib/user-preferences";
 import { normalizeOptionalString, parseJsonObject, type JsonObject } from "./task-config";
 import {
@@ -76,8 +77,8 @@ export const describeGlobalBackend = (entry: GlobalAiBackend): string =>
 export type GlobalBackendMount = {
   /** The project the task is really filed under (bound to the AI daemon, or the default project). */
   mountProject: Project;
-  /** The project the user started from; shown as the task's project. */
-  secondProjectId: string;
+  /** The project the user started from; shown as the task's project (null when it is the mount project). */
+  secondProjectId: string | null;
   agentHost: string;
   backend: string;
   /** A's own clone of this repository (the AI's read-only cwd), if it has one. */
@@ -98,6 +99,8 @@ export const resolveGlobalBackendMount = async (args: {
   request: GlobalAiBackend;
   worktree: boolean;
   connectedAgents: Array<{ host: string; capabilities: string[] }>;
+  /** For the unbound default project: the daemon the user picked to work on. */
+  codeHost?: string | null;
 }): Promise<GlobalBackendMount | ErrorResult | { local: true }> => {
   const { project, request } = args;
   if (args.tokenScope === "daemon_share") {
@@ -113,8 +116,11 @@ export const resolveGlobalBackendMount = async (args: {
       status: 409,
     };
   }
-  const projectHost = normalizeOptionalString(project.daemonHost);
-  if (!projectHost || !normalizeOptionalString(project.workspacePath)) {
+  // The unbound default project has no directory: the AI works in the home
+  // directory of the daemon the user picked, as a local default task would.
+  const unboundCodeHost = project.daemonHost ? null : normalizeOptionalString(args.codeHost);
+  const projectHost = normalizeOptionalString(project.daemonHost) ?? unboundCodeHost;
+  if (!projectHost || (!unboundCodeHost && !normalizeOptionalString(project.workspacePath))) {
     return {
       error: "global_backend requires a project bound to a daemon",
       status: 409,
@@ -164,6 +170,10 @@ export const resolveGlobalBackendMount = async (args: {
   const sibling = candidates.find((candidate) => canMergeProjectsByFields(project, candidate)) ?? null;
   const hasSibling = Boolean(sibling);
   const mountProject = sibling ?? (await ensureDefaultProject(args.userId));
+  // Only the default project may borrow the picked daemon as its code host.
+  if (unboundCodeHost && mountProject.id !== project.id) {
+    return { error: "global_backend requires a project bound to a daemon", status: 409 };
+  }
   // The default project can be bound to a daemon; filing the task there would
   // pin its AI to that daemon instead of the global backend.
   const mountHost = normalizeOptionalString(mountProject.daemonHost);
@@ -174,7 +184,26 @@ export const resolveGlobalBackendMount = async (args: {
     };
   }
 
-  const workspacePath = normalizeOptionalString(project.workspacePath)!;
+  let workspacePath = normalizeOptionalString(project.workspacePath);
+  if (!workspacePath) {
+    // An exec without a workspace runs in the daemon's home and reports it back.
+    const probe = await requestRemoteExec({
+      userId: args.userId,
+      agentHost: projectHost,
+      action: "exec",
+      args: { command: "pwd", timeoutMs: 5_000 },
+      timeoutMs: 15_000,
+    });
+    workspacePath = probe.ok
+      ? normalizeOptionalString((probe.result as { workspace?: unknown } | null)?.workspace)
+      : null;
+    if (!workspacePath) {
+      return {
+        error: `Could not resolve a working directory on ${projectHost}${probe.ok ? "" : `: ${probe.message}`}`,
+        status: 409,
+      };
+    }
+  }
   // A non-git directory is its own root: the remote_* tools are jailed to it.
   const remoteWorkspace: RemoteWorkspaceLaunchConfig = {
     host: projectHost,
@@ -184,7 +213,7 @@ export const resolveGlobalBackendMount = async (args: {
   };
   return {
     mountProject,
-    secondProjectId: project.id,
+    secondProjectId: mountProject.id === project.id ? null : project.id,
     agentHost: request.host,
     backend: request.backend,
     localClonePath: hasSibling ? normalizeOptionalString(mountProject.workspacePath) : null,

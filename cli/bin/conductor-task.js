@@ -780,7 +780,7 @@ export async function main(argvInput = hideBin(process.argv), deps = {}) {
             type: "string",
             describe: "Display the new task in the same task-card group as this task",
           })
-          .option("daemon-host", { type: "string", describe: "Run the AI on this daemon (defaults to the project's daemon)" })
+          .option("daemon-host", { type: "string", describe: "Run the AI on this daemon (defaults to the project's daemon); with --global-backend, the Default project's code daemon" })
           .option("agent", {
             type: "string",
             array: true,
