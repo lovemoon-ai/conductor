@@ -122,7 +122,17 @@ export const resolveGlobalBackendMount = async (args: {
   const projectHost = normalizeOptionalString(project.daemonHost) ?? unboundCodeHost;
   if (!projectHost || (!unboundCodeHost && !normalizeOptionalString(project.workspacePath))) {
     return {
-      error: "global_backend requires a project bound to a daemon",
+      error: project.daemonHost
+        ? "global_backend requires a project bound to a daemon"
+        : "global_backend requires a project bound to a daemon; in the Default project, name the daemon to work on with agent_host (--daemon-host)",
+      status: 409,
+    };
+  }
+  // A bound project's code daemon is fixed; never let a named one be dropped silently.
+  const requestedCodeHost = normalizeOptionalString(args.codeHost);
+  if (project.daemonHost && requestedCodeHost && requestedCodeHost !== projectHost) {
+    return {
+      error: `Project "${project.name}" is bound to ${projectHost}; its code cannot be worked on from ${requestedCodeHost}`,
       status: 409,
     };
   }
@@ -191,8 +201,8 @@ export const resolveGlobalBackendMount = async (args: {
       userId: args.userId,
       agentHost: projectHost,
       action: "exec",
-      args: { command: "pwd", timeoutMs: 5_000 },
-      timeoutMs: 15_000,
+      args: { command: "pwd", timeoutMs: 2_000 },
+      timeoutMs: 5_000,
     });
     workspacePath = probe.ok
       ? normalizeOptionalString((probe.result as { workspace?: unknown } | null)?.workspace)

@@ -195,15 +195,15 @@ describe("resolveGlobalBackendMount", () => {
   });
 
   it("requires a project bound to a daemon", async () => {
-    for (const unbound of [
-      { ...project, daemonHost: null },
-      { ...project, workspacePath: " " },
-    ]) {
-      expect(await resolve({ project: unbound as Project })).toEqual({
-        error: "global_backend requires a project bound to a daemon",
-        status: 409,
-      });
-    }
+    expect(await resolve({ project: { ...project, workspacePath: " " } as Project })).toEqual({
+      error: "global_backend requires a project bound to a daemon",
+      status: 409,
+    });
+    // The Default project is told how to name its code daemon.
+    expect(await resolve({ project: defaultProject })).toEqual({
+      error: "global_backend requires a project bound to a daemon; in the Default project, name the daemon to work on with agent_host (--daemon-host)",
+      status: 409,
+    });
   });
 
   it("works in the picked daemon's home for the unbound default project", async () => {
@@ -238,12 +238,16 @@ describe("resolveGlobalBackendMount", () => {
     });
   });
 
-  it("uses codeHost only for the default project", async () => {
+  it("borrows codeHost only for the default project and refuses a mismatch on a bound one", async () => {
     const unbound = { ...project, id: "proj-x", daemonHost: null, workspacePath: null } as unknown as Project;
     expect(await resolve({ project: unbound, codeHost: "macmini" })).toMatchObject({ status: 409 });
-    // A bound project ignores it.
-    expect(await resolve({ codeHost: "elsewhere" })).toMatchObject({
+    // A bound project accepts only its own daemon, never silently another.
+    expect(await resolve({ codeHost: "macmini" })).toMatchObject({
       remoteWorkspace: { host: "macmini" },
+    });
+    expect(await resolve({ codeHost: "elsewhere" })).toEqual({
+      error: 'Project "conductor" is bound to macmini; its code cannot be worked on from elsewhere',
+      status: 409,
     });
     expect(requestRemoteExec).not.toHaveBeenCalled();
   });
