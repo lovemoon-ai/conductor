@@ -3920,6 +3920,28 @@ describe("/api/tasks", () => {
         expect(JSON.parse(created.metadata).globalBackend).toEqual({ host: "daemon-a", backend: "claude" });
       });
 
+      it("refuses a bound project's global task aimed at another code daemon", async () => {
+        const response = await postGlobal({ agent_host: "daemon-c" });
+        expect(response.status).toBe(409);
+        expect((await extractJson(response)).error).toBe(
+          'Project "conductor" is bound to daemon-b; its code cannot be worked on from daemon-c',
+        );
+        expect(db.task.create).not.toHaveBeenCalled();
+      });
+
+      it("rejects a default-project global task when the code daemon cannot report its home", async () => {
+        mockPrismaQuery(db.project.findFirst).mockImplementation(async ({ where }: any) =>
+          where?.id === "proj-default" ? (defaultProject as any) : null,
+        );
+        requestRemoteExecMock.mockResolvedValueOnce({ ok: false, reason: "timeout", message: "daemon did not respond within 5000ms" });
+        const response = await postGlobal({ project_id: "proj-default" });
+        expect(response.status).toBe(409);
+        expect((await extractJson(response)).error).toBe(
+          "Could not resolve a working directory on daemon-b: daemon did not respond within 5000ms",
+        );
+        expect(db.task.create).not.toHaveBeenCalled();
+      });
+
       it("treats a global backend on the project's own daemon as an ordinary local task", async () => {
         getGlobalAiBackendsMock.mockResolvedValue([{ host: "daemon-b", backend: "claude" }]);
         vi.mocked(realtimeHub.getAgentsForUser).mockReturnValue([
