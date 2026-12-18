@@ -820,6 +820,14 @@ describe("agent-gateway ownership handling", () => {
       payload: expect.not.objectContaining({ message_id: expect.anything() }),
     });
 
+    // A turn beyond the 32-bit last-turn column is clamped; the total keeps the real count.
+    await send({ task_id: "task-usage-1", tokens: 2378647169 });
+    expect(db.task.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: { tokenUsageTotal: { increment: 2378647169 }, lastTurnTokenUsage: 2147483647 },
+      }),
+    );
+
     // A failed turn with unknown usage only clears the last-turn count.
     await send({ task_id: "task-usage-1", tokens: null });
     expect(db.task.update).toHaveBeenLastCalledWith(
