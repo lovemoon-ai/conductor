@@ -2121,7 +2121,9 @@ export const setupAgentGateway = (): WebSocketServer => {
                 data:
                   tokens === null
                     ? { lastTurnTokenUsage: null }
-                    : { tokenUsageTotal: { increment: tokens }, lastTurnTokenUsage: tokens },
+                    // The column is a 32-bit Int: a larger value is stored but then fails every
+                    // task read (P2023). Clamp it; the Float total still gets the real count.
+                    : { tokenUsageTotal: { increment: tokens }, lastTurnTokenUsage: Math.min(tokens, 2147483647) },
                 select: { tokenUsageTotal: true, lastTurnTokenUsage: true },
               });
             } catch (error) {
