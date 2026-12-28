@@ -161,7 +161,7 @@ const projectScopeKey = (projectIds: string[]): string =>
     const trimmed = id.trim();
     return trimmed ? [trimmed] : [];
   }))]
-    .toSorted()
+    .sort()
     .join(',');
 
 const normalizeIssueMutationResponse = (raw: unknown): {
