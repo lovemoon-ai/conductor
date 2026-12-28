@@ -43,7 +43,7 @@ function dialCodeToNumber(code: string): number {
   return Number.parseInt(code.replace("+", ""), 10);
 }
 
-const COUNTRY_CODES = COUNTRY_CODES_RAW.toSorted((a, b) => {
+const COUNTRY_CODES = [...COUNTRY_CODES_RAW].sort((a, b) => {
   const diff = dialCodeToNumber(a.code) - dialCodeToNumber(b.code);
   if (diff !== 0) return diff;
   return a.country.localeCompare(b.country);

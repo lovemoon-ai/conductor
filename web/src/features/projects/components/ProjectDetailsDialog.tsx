@@ -197,7 +197,7 @@ export function ProjectDetailsDialog({
       })),
     );
     // Newest first — timeline reads chronologically downward.
-    return entries.toSorted((a, b) => {
+    return entries.sort((a, b) => {
       const aTime = new Date(a.memo.createdAt).getTime();
       const bTime = new Date(b.memo.createdAt).getTime();
       return (Number.isNaN(bTime) ? 0 : bTime) - (Number.isNaN(aTime) ? 0 : aTime);
