@@ -60,7 +60,7 @@ vi.mock('@/shared/api/client', () => ({
   }),
 }));
 
-const MANAGED_TOOLS: Tool[] = ['codex', 'claude', 'kimi', 'copilot'];
+const MANAGED_TOOLS: Tool[] = ['codex', 'claude', 'kimi', 'copilot', 'dsh', 'agy'];
 
 function makeStatus(
   overrides: Partial<Record<Tool, { installed?: boolean; reachable?: boolean }>> = {},
@@ -663,5 +663,108 @@ describe('AiManagerPanel', () => {
     expect(screen.getByText('model-paygo')).toBeInTheDocument();
     expect(screen.queryByText('Empty Provider')).not.toBeInTheDocument();
     expect(screen.queryByText('No external model quota data yet.')).not.toBeInTheDocument();
+  });
+
+  it('renders Antigravity install status and quota bars when agy is available', () => {
+    agentsState.agents = [
+      {
+        id: 'agent-1',
+        host: 'daemon-a',
+        supportedBackends: ['agy'],
+        capabilities: ['restart_daemon'],
+      },
+    ];
+    const status = makeStatus();
+    status.install.agy = { installed: true, version: '1.6.6', path: '/usr/local/bin/agy' };
+    status.network.agy = { reachable: true, latencyMs: 120, httpStatus: 404, endpoint: 'https://daily-cloudcode-pa.googleapis.com/' };
+
+    aiManagerState.selectedHost = 'daemon-a';
+    aiManagerState.byHost = {
+      'daemon-a': {
+        ...makeHostState(status),
+        quota: {
+          agy: {
+            tool: 'agy',
+            source: 'fresh',
+            fiveHour: { usedPercent: 12, remainingPercent: 88, windowMinutes: 300 },
+            weekly: { usedPercent: 4, remainingPercent: 96, windowMinutes: 10080 },
+            groups: [
+              {
+                name: 'Gemini Models',
+                fiveHour: { usedPercent: 12, remainingPercent: 88, windowMinutes: 300 },
+                weekly: { usedPercent: 4, remainingPercent: 96, windowMinutes: 10080 },
+              },
+              {
+                name: 'Claude and GPT models',
+                fiveHour: { usedPercent: 25, remainingPercent: 75, windowMinutes: 300 },
+              },
+            ],
+          },
+        },
+      },
+    };
+
+    render(<AiManagerPanel initialAgentHost="daemon-a" />);
+
+    expect(screen.getAllByText('Antigravity').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('1.6.6')).toBeInTheDocument();
+    expect(screen.getByText('Gemini Models')).toBeInTheDocument();
+    expect(screen.getByText('Claude and GPT models')).toBeInTheDocument();
+  });
+
+  it('does not duplicate a non-Gemini primary group and hides empty n/a bars on agy error', () => {
+    agentsState.agents = [
+      {
+        id: 'agent-1',
+        host: 'daemon-a',
+        supportedBackends: ['antigravity', 'agy-pro'],
+        runtimeBackendMap: { 'agy-pro': 'agy' },
+        capabilities: ['restart_daemon'],
+      },
+    ];
+    const status = makeStatus({
+      codex: { installed: false },
+      claude: { installed: false },
+      kimi: { installed: false },
+      copilot: { installed: false },
+      dsh: { installed: false },
+      agy: { installed: true, reachable: true },
+    });
+
+    aiManagerState.selectedHost = 'daemon-a';
+    aiManagerState.byHost = {
+      'daemon-a': {
+        ...makeHostState(status),
+        quota: {
+          agy: {
+            tool: 'agy',
+            source: 'fresh',
+            fiveHour: { usedPercent: 25, remainingPercent: 75, windowMinutes: 300 },
+            groups: [
+              {
+                name: 'Claude and GPT models',
+                fiveHour: { usedPercent: 25, remainingPercent: 75, windowMinutes: 300 },
+              },
+            ],
+          },
+        },
+      },
+    };
+
+    const { rerender } = render(<AiManagerPanel initialAgentHost="daemon-a" />);
+    expect(fetchAllMock).toHaveBeenCalledWith('daemon-a', { externalQuotaBackends: [] });
+    expect(screen.getAllByRole('progressbar')).toHaveLength(1);
+
+    aiManagerState.byHost['daemon-a'].quota = {
+      agy: {
+        tool: 'agy',
+        source: 'unknown',
+        groups: [],
+        error: 'authentication required',
+      },
+    };
+    rerender(<AiManagerPanel initialAgentHost="daemon-a" />);
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(screen.getByText('authentication required')).toBeInTheDocument();
   });
 });

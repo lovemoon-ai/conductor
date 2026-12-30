@@ -9,7 +9,6 @@ import { useProjectsStore } from '@/features/projects';
 import { excludeArchivedProjects } from '@/features/projects/utils/project-list-order';
 import { useAgentsStore } from '@/features/agents';
 import {
-  RESUME_SESSION_BACKENDS,
   defaultResumeTaskTitle,
   formatRelativeTime,
   getPathTail,
@@ -76,7 +75,7 @@ export function ResumeSessionPanel({ onClose, onCreatedTask }: ResumeSessionPane
     setSelectedKey(null);
     getApiClient()
       .get<{ sessions?: unknown[]; errors?: DaemonSessionsBackendError[] }>(
-        `/agents/${encodeURIComponent(host)}/sessions?backends=${RESUME_SESSION_BACKENDS.join(',')}&limit=30`,
+        `/agents/${encodeURIComponent(host)}/sessions?limit=30`,
       )
       .then((res) => {
         if (cancelled) return;

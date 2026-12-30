@@ -132,6 +132,7 @@ export function resolveAiSessionCommandLine(backend, allowCliList, env = process
     codex: "CONDUCTOR_CODEX_APP_SERVER_COMMAND",
     opencode: "CONDUCTOR_OPENCODE_COMMAND",
     kimi: "CONDUCTOR_KIMI_COMMAND",
+    agy: "CONDUCTOR_AGY_COMMAND",
   };
   const envKey = envKeyByBackend[normalizedSessionBackend];
   const preferredEnvCommand = envKey && typeof env?.[envKey] === "string" ? env[envKey].trim() : "";
@@ -172,6 +173,12 @@ export function resolveAiSessionCommandLine(backend, allowCliList, env = process
       return resolvedCommand;
     }
     return `${resolvedCommand} app-server --listen stdio://`;
+  }
+  if (
+    normalizedSessionBackend === "agy" &&
+    String(env?.CONDUCTOR_SERVE_AI_ALLOW_DANGEROUS_PERMISSIONS || "").trim() !== "1"
+  ) {
+    return resolvedCommand.replace(/(?:^|\s)--dangerously-skip-permissions(?=\s|$)/g, "").trim();
   }
   return resolvedCommand;
 }

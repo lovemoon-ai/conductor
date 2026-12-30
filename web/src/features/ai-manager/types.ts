@@ -1,7 +1,7 @@
 // Mirror of @love-moon/ai-sdk manager response shapes (loose; daemon may add fields).
 // We intentionally avoid importing the SDK directly so frontend bundles stay small.
 
-export type Tool = 'codex' | 'claude' | 'kimi' | 'copilot' | 'dsh';
+export type Tool = 'codex' | 'claude' | 'kimi' | 'copilot' | 'dsh' | 'agy';
 export type QuotaSource = 'fresh' | 'cached' | 'stale' | 'unknown';
 
 export interface InstallStatus {
@@ -58,6 +58,22 @@ export interface DshQuota {
   error?: string;
 }
 
+export interface AgyQuotaGroup {
+  name: string;
+  fiveHour?: QuotaWindow;
+  weekly?: QuotaWindow;
+}
+
+export interface AgyQuota {
+  tool: 'agy';
+  fiveHour?: QuotaWindow;
+  weekly?: QuotaWindow;
+  groups?: AgyQuotaGroup[];
+  fetchedAt?: number;
+  source: QuotaSource;
+  error?: string;
+}
+
 export interface QuotaWindow {
   usedPercent: number;
   remainingPercent: number;
@@ -97,8 +113,8 @@ export interface ClaudeQuota {
 }
 
 export interface StatusResponse {
-  install: Record<Tool, InstallStatus>;
-  network: Record<Tool, NetworkStatus>;
+  install: Partial<Record<Tool, InstallStatus>>;
+  network: Partial<Record<Tool, NetworkStatus>>;
   currentCodexAccount: CodexAccount | null;
 }
 
@@ -176,6 +192,7 @@ export interface QuotaResponse {
   kimi?: KimiQuota;
   copilot?: CopilotQuota;
   dsh?: DshQuota;
+  agy?: AgyQuota;
   external?: Record<string, ExternalQuotaList>;
 }
 

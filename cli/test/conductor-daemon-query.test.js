@@ -131,4 +131,35 @@ describe("conductor daemon quota", () => {
     assert.match(lines[3], /^kimi\s+unknown\s+error: token expired$/);
     assert.match(lines[4], /^codex-sol\s+fresh\s+daily 5% used$/);
   });
+
+  it("formats multi-group agy quotas cleanly", async () => {
+    const backend = new FakeBackendApi({
+      aiManagerQuota: {
+        agy: {
+          tool: "agy",
+          source: "fresh",
+          fiveHour: { usedPercent: 12, remainingPercent: 88 },
+          weekly: { usedPercent: 4, remainingPercent: 96 },
+          groups: [
+            {
+              name: "Gemini Models",
+              fiveHour: { usedPercent: 12, remainingPercent: 88 },
+              weekly: { usedPercent: 4, remainingPercent: 96 },
+            },
+            {
+              name: "Claude and GPT models",
+              fiveHour: { usedPercent: 25, remainingPercent: 75 },
+            },
+          ],
+        },
+      },
+    });
+    const { code, out, err } = await run(["quota", "macmini", "--tool", "agy"], backend);
+    assert.equal(code, 0, err);
+    const lines = out.trim().split("\n");
+    assert.match(
+      lines[1],
+      /^agy\s+fresh\s+Gemini Models: 5h 12% used · weekly 4% used \| Claude and GPT models: 5h 25% used$/,
+    );
+  });
 });

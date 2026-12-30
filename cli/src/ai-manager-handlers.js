@@ -5,7 +5,28 @@
 import { AiManager } from "@love-moon/ai-sdk";
 
 const VALID_ACTIONS = new Set(["status", "quota", "list_accounts", "switch_account"]);
-const BASE_QUOTA_TOOLS = ["codex", "claude", "kimi", "copilot", "dsh"];
+const BASE_QUOTA_TOOLS = ["codex", "claude", "kimi", "copilot", "dsh", "agy"];
+const BASE_QUOTA_TOOL_ALIASES = {
+  codex: "codex",
+  code: "codex",
+  claude: "claude",
+  "claude-code": "claude",
+  kimi: "kimi",
+  "kimi-cli": "kimi",
+  "kimi-code": "kimi",
+  copilot: "copilot",
+  dsh: "dsh",
+  "deepseek-harness": "dsh",
+  agy: "agy",
+  antigravity: "agy",
+  "antigravity-cli": "agy",
+};
+
+function normalizeQuotaTool(value) {
+  const normalized = String(value || "").trim().toLowerCase();
+  if (!normalized) return "";
+  return BASE_QUOTA_TOOL_ALIASES[normalized] || normalized;
+}
 
 /**
  * @param {object} opts
@@ -71,6 +92,9 @@ export function createAiManagerHandlers(opts = {}) {
       forceRefresh,
     }));
     addJob("dsh", () => manager.getDshQuota({
+      forceRefresh,
+    }));
+    addJob("agy", () => manager.getAgyQuota({
       forceRefresh,
     }));
     const externalBackends = pickExternalQuotaBackends(args);
@@ -192,7 +216,7 @@ export async function handleAiManagerRequest(client, handlers, payload) {
 }
 
 function pickToolFilter(args = {}) {
-  const tool = typeof args.tool === "string" ? args.tool.trim().toLowerCase() : "";
+  const tool = normalizeQuotaTool(args.tool);
   if (tool) return new Set([tool]);
   return new Set([...BASE_QUOTA_TOOLS, ...pickExternalQuotaBackends(args)]);
 }
@@ -203,10 +227,10 @@ function pickExternalQuotaBackends(args = {}) {
     ? args.externalQuotaBackends.split(",")
     : [];
   const backends = [...fromArray, ...fromString]
-    .map((item) => String(item || "").trim().toLowerCase())
+    .map((item) => normalizeQuotaTool(item))
     .filter(Boolean)
     .filter((backend) => !BASE_QUOTA_TOOLS.includes(backend));
-  const tool = typeof args.tool === "string" ? args.tool.trim().toLowerCase() : "";
+  const tool = normalizeQuotaTool(args.tool);
   if (tool && !BASE_QUOTA_TOOLS.includes(tool)) {
     backends.push(tool);
   }

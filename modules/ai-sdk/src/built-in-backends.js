@@ -21,6 +21,7 @@ export const KIMI_CLI_PRINT_VARIANT = "kimi-cli-print";
 export const OPENCODE_SDK_VARIANT = "opencode-sdk";
 export const CHAT_WEB_SESSION_VARIANT = "chat-web-session";
 export const DSH_SDK_VARIANT = "dsh-sdk";
+export const AGY_CLI_VARIANT = "agy-cli";
 
 /**
  * @typedef {Object} BuiltInBackendEntry
@@ -68,6 +69,11 @@ export const BUILT_IN_BACKENDS = [
     backend: "dsh",
     aliases: ["dsh", "deepseek-harness"],
     defaultVariant: DSH_SDK_VARIANT,
+  },
+  {
+    backend: "agy",
+    aliases: ["agy", "antigravity", "antigravity-cli"],
+    defaultVariant: AGY_CLI_VARIANT,
   },
 ];
 

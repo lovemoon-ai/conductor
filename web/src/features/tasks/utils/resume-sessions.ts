@@ -27,7 +27,7 @@ export interface DaemonSessionsBackendError {
 }
 
 /** Backends the resume flow asks the daemon to list. */
-export const RESUME_SESSION_BACKENDS = ['claude', 'codex', 'kimi'];
+export const RESUME_SESSION_BACKENDS = ['claude', 'codex', 'kimi', 'agy'];
 
 /** A session is "active" when its last activity is under 2 minutes old. */
 export const ACTIVE_SESSION_WINDOW_MS = 2 * 60 * 1000;

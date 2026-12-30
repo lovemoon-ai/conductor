@@ -215,6 +215,7 @@ export function resolveAiSessionCommandLine(backend, allowCliList, env = process
     codex: "CONDUCTOR_CODEX_APP_SERVER_COMMAND",
     opencode: "CONDUCTOR_OPENCODE_COMMAND",
     kimi: "CONDUCTOR_KIMI_COMMAND",
+    agy: "CONDUCTOR_AGY_COMMAND",
   };
   const envKey = envKeyByBackend[normalizedSessionBackend];
 
@@ -669,7 +670,7 @@ async function main() {
       if (discoveryError) {
         throw discoveryError;
       }
-      process.stdout.write(`No supported backends configured.\n\nAdd allow_cli_list to your config file (${resolveConductorConfigPath(cliArgs.configFile)}):\n  allow_cli_list:\n    codex: codex --dangerously-bypass-approvals-and-sandbox\n    claude: claude --dangerously-skip-permissions\n    kimi: kimi\n    opencode: opencode\n`);
+      process.stdout.write(`No supported backends configured.\n\nAdd allow_cli_list to your config file (${resolveConductorConfigPath(cliArgs.configFile)}):\n  allow_cli_list:\n    codex: codex --dangerously-bypass-approvals-and-sandbox\n    claude: claude --dangerously-skip-permissions\n    kimi: kimi\n    opencode: opencode\n    agy: agy --dangerously-skip-permissions\n`);
     } else {
       if (supportedBackends.length > 0) {
         process.stdout.write(`Supported backends (from config):\n`);
@@ -1411,14 +1412,17 @@ Config file format (${defaultConfigPath}):
     claude: claude --dangerously-skip-permissions
     kimi: kimi
     opencode: opencode
+    agy: agy --dangerously-skip-permissions
 
 Examples:
   ${CLI_NAME} -- "fix the bug"                    # Use default backend
   ${CLI_NAME} --backend claude -- "fix the bug"   # Use Claude CLI backend
   ${CLI_NAME} --backend kimi -- "fix the bug"     # Use Kimi CLI backend
   ${CLI_NAME} --backend opencode -- "fix the bug" # Use OpenCode backend
+  ${CLI_NAME} --backend agy -- "fix the bug"      # Use Antigravity CLI backend
   ${CLI_NAME} --backend codex --resume <id>       # Resume Codex session
   ${CLI_NAME} --backend kimi --resume <id>        # Resume Kimi session
+  ${CLI_NAME} --backend agy --resume <id>         # Resume Antigravity session
   ${CLI_NAME} --list-backends                     # Show configured backends
   ${CLI_NAME} --config-file ${defaultConfigPath} -- "fix the bug"
 

@@ -39,11 +39,31 @@ function formatQuota(quota) {
     return `error: ${text.length > 160 ? `${text.slice(0, 157)}...` : text}`;
   }
   const parts = [];
-  for (const [key, window] of Object.entries(quota)) {
-    // Copilot's `primary` duplicates one of its named windows.
-    if (key === "primary" || typeof window?.usedPercent !== "number") continue;
-    const reset = formatReset(window);
-    parts.push(`${WINDOW_LABELS[key] ?? key} ${Math.round(window.usedPercent)}% used${reset ? ` (resets ${reset})` : ""}`);
+  if (Array.isArray(quota.groups) && quota.groups.length > 0) {
+    const groupStrings = [];
+    for (const group of quota.groups) {
+      if (!group || typeof group !== "object") continue;
+      const groupParts = [];
+      for (const [key, window] of Object.entries(group)) {
+        if (key === "name" || typeof window?.usedPercent !== "number") continue;
+        const reset = formatReset(window);
+        groupParts.push(`${WINDOW_LABELS[key] ?? key} ${Math.round(window.usedPercent)}% used${reset ? ` (resets ${reset})` : ""}`);
+      }
+      if (groupParts.length > 0) {
+        const prefix = typeof group.name === "string" && group.name.trim() ? `${group.name.trim()}: ` : "";
+        groupStrings.push(`${prefix}${groupParts.join(" · ")}`);
+      }
+    }
+    if (groupStrings.length > 0) {
+      parts.push(groupStrings.join(" | "));
+    }
+  } else {
+    for (const [key, window] of Object.entries(quota)) {
+      // Copilot's `primary` duplicates one of its named windows.
+      if (key === "primary" || typeof window?.usedPercent !== "number") continue;
+      const reset = formatReset(window);
+      parts.push(`${WINDOW_LABELS[key] ?? key} ${Math.round(window.usedPercent)}% used${reset ? ` (resets ${reset})` : ""}`);
+    }
   }
   if (quota.credits?.unlimited) parts.push("credits unlimited");
   else if (quota.credits?.balance != null) parts.push(`credits ${quota.credits.balance}`);

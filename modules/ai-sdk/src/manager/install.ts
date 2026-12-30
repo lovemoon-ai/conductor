@@ -1,10 +1,15 @@
 import { spawn } from "node:child_process";
+import fs from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import os from "node:os";
 import { dirname, join } from "node:path";
+import { loadEnvConfig } from "../shared.js";
+import { resolveAgyCommandSpec } from "./quota/agy.js";
 import type { InstallStatus, Tool } from "./types.js";
 
 const DEFAULT_TIMEOUT_MS = 3000;
+const MAX_CAPTURE_BYTES = 128 * 1024;
 const require = createRequire(import.meta.url);
 
 function execCapture(
@@ -13,46 +18,98 @@ function execCapture(
   timeoutMs: number,
 ): Promise<{ code: number | null; stdout: string; stderr: string; error?: Error }> {
   return new Promise((resolve) => {
-    const proc = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
+    let proc;
+    try {
+      proc = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
+    } catch (err: any) {
+      resolve({ code: null, stdout: "", stderr: "", error: err instanceof Error ? err : new Error(String(err)) });
+      return;
+    }
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
     let settled = false;
 
-    const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        proc.kill("SIGKILL");
-        resolve({ code: null, stdout, stderr, error: new Error("timeout") });
-      }
-    }, timeoutMs);
-
-    proc.stdout?.on("data", (b) => (stdout += b.toString()));
-    proc.stderr?.on("data", (b) => (stderr += b.toString()));
-    proc.on("error", (err) => {
+    const finish = (result: { code: number | null; stdout: string; stderr: string; error?: Error }) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ code: null, stdout, stderr, error: err });
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+      finish({
+        code: null,
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf8"),
+        error: new Error("timeout"),
+      });
+    }, timeoutMs);
+    if (typeof timer.unref === "function") {
+      timer.unref();
+    }
+
+    proc.stdout?.on("data", (b: Buffer) => {
+      const buf = Buffer.isBuffer(b) ? b : Buffer.from(b);
+      if (stdoutBytes + buf.length <= MAX_CAPTURE_BYTES) {
+        stdoutChunks.push(buf);
+        stdoutBytes += buf.length;
+      }
+    });
+    proc.stderr?.on("data", (b: Buffer) => {
+      const buf = Buffer.isBuffer(b) ? b : Buffer.from(b);
+      if (stderrBytes + buf.length <= MAX_CAPTURE_BYTES) {
+        stderrChunks.push(buf);
+        stderrBytes += buf.length;
+      }
+    });
+    proc.on("error", (err) => {
+      finish({
+        code: null,
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf8"),
+        error: err,
+      });
     });
     proc.on("close", (code) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve({ code, stdout, stderr });
+      finish({
+        code,
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf8"),
+      });
     });
   });
 }
 
+function isExecutableFile(targetPath: string): boolean {
+  try {
+    fs.accessSync(targetPath, fs.constants.X_OK);
+    return fs.statSync(targetPath).isFile();
+  } catch {
+    return false;
+  }
+}
+
 async function which(bin: string, timeoutMs: number): Promise<string | undefined> {
-  const res = await execCapture("which", [bin], timeoutMs);
+  if (bin.includes("/") || bin.includes("\\")) {
+    return isExecutableFile(bin) ? bin : undefined;
+  }
+  const finder = process.platform === "win32" ? "where" : "which";
+  const res = await execCapture(finder, [bin], timeoutMs);
   if (res.code !== 0) return undefined;
-  const p = res.stdout.trim().split("\n")[0];
+  const p = res.stdout.trim().split(/\r?\n/)[0]?.trim();
   return p || undefined;
 }
 
 export async function checkInstall(
   tool: Tool,
-  opts: { timeoutMs?: number } = {},
+  opts: { timeoutMs?: number; configPath?: string } = {},
 ): Promise<InstallStatus> {
   if (tool === "copilot") {
     return checkCopilotSdkInstall();
@@ -63,22 +120,37 @@ export async function checkInstall(
   }
 
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const bin = tool; // codex / claude
-  const path = await which(bin, timeoutMs);
-  if (!path) {
+  let bin: string = tool;
+  let prefixArgs: string[] = [];
+
+  if (tool === "agy") {
+    const envConfig = loadEnvConfig(opts.configPath) as Record<string, string>;
+    const spec = resolveAgyCommandSpec({ configPath: opts.configPath, envConfig });
+    bin = spec.command;
+    prefixArgs = spec.prefixArgs;
+  }
+
+  let resolvedPath = await which(bin, timeoutMs);
+  if (!resolvedPath && tool === "agy" && bin === "agy") {
+    const localBin = join(os.homedir(), ".local", "bin", "agy");
+    if (isExecutableFile(localBin)) {
+      resolvedPath = localBin;
+    }
+  }
+  if (!resolvedPath) {
     return { installed: false, error: `${bin} not found in PATH` };
   }
 
-  const res = await execCapture(bin, ["--version"], timeoutMs);
+  const res = await execCapture(resolvedPath, [...prefixArgs, "--version"], timeoutMs);
   if (res.error || res.code !== 0) {
     return {
       installed: true,
-      path,
+      path: resolvedPath,
       error: res.error?.message ?? (res.stderr.trim() || `exit ${res.code}`),
     };
   }
   const rawLine = (res.stdout.trim() || res.stderr.trim()).split("\n")[0] ?? "";
-  return { installed: true, path, version: extractSemver(rawLine) ?? rawLine };
+  return { installed: true, path: resolvedPath, version: extractSemver(rawLine) ?? rawLine };
 }
 
 /** Pull the first semver-looking token out of an arbitrary `--version` line. */
@@ -89,15 +161,17 @@ function extractSemver(line: string): string | undefined {
 
 export async function checkInstallAll(opts?: {
   timeoutMs?: number;
+  configPath?: string;
 }): Promise<Record<Tool, InstallStatus>> {
-  const [codex, claude, kimi, copilot, dsh] = await Promise.all([
+  const [codex, claude, kimi, copilot, dsh, agy] = await Promise.all([
     checkInstall("codex", opts),
     checkInstall("claude", opts),
     checkInstall("kimi", opts),
     checkInstall("copilot", opts),
     checkInstall("dsh", opts),
+    checkInstall("agy", opts),
   ]);
-  return { codex, claude, kimi, copilot, dsh };
+  return { codex, claude, kimi, copilot, dsh, agy };
 }
 
 async function checkCopilotSdkInstall(): Promise<InstallStatus> {

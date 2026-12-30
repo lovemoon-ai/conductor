@@ -121,12 +121,13 @@ test("dispatch quota includes copilot but not external providers by default", as
   handlers.manager.getKimiQuota = async () => ({ tool: "kimi", source: "fresh" });
   handlers.manager.getCopilotQuota = async () => ({ tool: "copilot", source: "fresh" });
   handlers.manager.getDshQuota = async () => ({ tool: "dsh", source: "fresh" });
+  handlers.manager.getAgyQuota = async () => ({ tool: "agy", source: "fresh" });
   handlers.manager.getExternalQuotaList = async () => {
     throw new Error("external provider should not be called by default");
   };
 
   const out = await handlers.dispatch({ action: "quota", args: {} });
-  assert.deepEqual(Object.keys(out.result).sort(), ["claude", "codex", "copilot", "dsh", "kimi"]);
+  assert.deepEqual(Object.keys(out.result).sort(), ["agy", "claude", "codex", "copilot", "dsh", "kimi"]);
   assert.equal(out.result.copilot.tool, "copilot");
 });
 
@@ -147,10 +148,11 @@ test("dispatch quota probes selected providers concurrently", async () => {
   handlers.manager.getKimiQuota = probe("kimi");
   handlers.manager.getCopilotQuota = probe("copilot");
   handlers.manager.getDshQuota = probe("dsh");
+  handlers.manager.getAgyQuota = probe("agy");
 
   const out = await handlers.dispatch({ action: "quota", args: {} });
 
-  assert.deepEqual(Object.keys(out.result).sort(), ["claude", "codex", "copilot", "dsh", "kimi"]);
+  assert.deepEqual(Object.keys(out.result).sort(), ["agy", "claude", "codex", "copilot", "dsh", "kimi"]);
   assert.ok(maxActive > 1, "quota probes should overlap instead of running serially");
 });
 
@@ -162,6 +164,7 @@ test("dispatch quota includes external providers when requested", async () => {
   handlers.manager.getKimiQuota = async () => ({ tool: "kimi", source: "fresh" });
   handlers.manager.getCopilotQuota = async () => ({ tool: "copilot", source: "fresh" });
   handlers.manager.getDshQuota = async () => ({ tool: "dsh", source: "fresh" });
+  handlers.manager.getAgyQuota = async () => ({ tool: "agy", source: "fresh" });
   handlers.manager.getExternalQuotaList = async ({ backend }) => ({
     backend,
     source: "fresh",
@@ -174,7 +177,7 @@ test("dispatch quota includes external providers when requested", async () => {
     args: { externalQuotaBackends: ["private-ext"] },
   });
 
-  assert.deepEqual(Object.keys(out.result).sort(), ["claude", "codex", "copilot", "dsh", "external", "kimi"]);
+  assert.deepEqual(Object.keys(out.result).sort(), ["agy", "claude", "codex", "copilot", "dsh", "external", "kimi"]);
   assert.equal(out.result.external["private-ext"].backend, "private-ext");
 });
 
@@ -193,6 +196,12 @@ test("dispatch quota can filter to an external provider only", async () => {
   };
   handlers.manager.getCopilotQuota = async () => {
     throw new Error("copilot should not be called");
+  };
+  handlers.manager.getDshQuota = async () => {
+    throw new Error("dsh should not be called");
+  };
+  handlers.manager.getAgyQuota = async () => {
+    throw new Error("agy should not be called");
   };
   handlers.manager.getExternalQuotaList = async ({ backend }) => {
     externalCalls += 1;
@@ -221,6 +230,12 @@ test("dispatch quota can filter to copilot only", async () => {
   handlers.manager.getKimiQuota = async () => {
     throw new Error("kimi should not be called");
   };
+  handlers.manager.getDshQuota = async () => {
+    throw new Error("dsh should not be called");
+  };
+  handlers.manager.getAgyQuota = async () => {
+    throw new Error("agy should not be called");
+  };
   handlers.manager.getCopilotQuota = async () => {
     copilotCalls += 1;
     return { tool: "copilot", source: "fresh" };
@@ -229,4 +244,21 @@ test("dispatch quota can filter to copilot only", async () => {
   const out = await handlers.dispatch({ action: "quota", args: { tool: "copilot" } });
   assert.deepEqual(out.result, { copilot: { tool: "copilot", source: "fresh" } });
   assert.equal(copilotCalls, 1);
+});
+
+test("dispatch quota resolves agy and antigravity aliases to built-in agy quota", async () => {
+  const { createAiManagerHandlers } = await import("../src/ai-manager-handlers.js");
+  const handlers = createAiManagerHandlers({ configPath: "/nonexistent/config.yaml" });
+  let agyCalls = 0;
+  handlers.manager.getAgyQuota = async () => {
+    agyCalls += 1;
+    return { tool: "agy", source: "fresh", groups: [] };
+  };
+  handlers.manager.getExternalQuotaList = async () => {
+    throw new Error("antigravity alias must not route to external quota");
+  };
+
+  const out = await handlers.dispatch({ action: "quota", args: { tool: "antigravity" } });
+  assert.deepEqual(out.result, { agy: { tool: "agy", source: "fresh", groups: [] } });
+  assert.equal(agyCalls, 1);
 });

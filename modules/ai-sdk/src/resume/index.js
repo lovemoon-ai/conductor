@@ -8,6 +8,7 @@ import {
   resolveExternalBackend,
 } from "../external-provider-registry.js";
 
+import * as agy from "./agy.js";
 import * as chatWeb from "./chat-web.js";
 import * as claude from "./claude.js";
 import * as codex from "./codex.js";
@@ -45,6 +46,7 @@ const RESUME_MODULES_BY_BACKEND = new Map([
   ["opencode", opencode],
   ["chat-web", chatWeb],
   ["dsh", dsh],
+  ["agy", agy],
 ]);
 
 // Sanity-check at module load:

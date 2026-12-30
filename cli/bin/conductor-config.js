@@ -52,6 +52,11 @@ const DEFAULT_CLIs = {
     execArgs: "",
     description: "DeepSeek Harness agent (built in via SDK; needs DEEPSEEK_API_KEY)"
   },
+  agy: {
+    command: "agy",
+    execArgs: "--dangerously-skip-permissions",
+    description: "Google Antigravity CLI"
+  },
   // chat-web is the runtime backend (an in-process Chromium driver, not a CLI
   // binary). It has multiple sub-providers selected via --model. Each user-
   // facing alias below resolves to the chat-web runtime; advertising the bare
