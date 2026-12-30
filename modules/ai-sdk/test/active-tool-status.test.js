@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import { createAiSession } from "../src/index.js";
 import { resetExternalProviderRegistryForTests } from "../src/external-provider-registry.js";
+import { AgyCliSession } from "../src/providers/agy-cli-session.js";
 import { CodexAppServerSession } from "../src/providers/codex-app-server-session.js";
 import { CopilotSdkSession } from "../src/providers/copilot-sdk-session.js";
 import { DshSdkSession } from "../src/providers/dsh-sdk-session.js";
@@ -164,6 +165,46 @@ describe("active tool tracking", () => {
     assert.equal(activeTool(session)?.summary, "du -sh .");
 
     await notify({ type: "tool/result", data: { message: { content: [{ type: "tool-result", toolCallId: "d1" }] } } });
+    assert.equal(activeTool(session), undefined);
+  });
+
+  it("agy: tracks tool step ACTIVE until terminal state (DONE / FAILED)", async () => {
+    const session = new AgyCliSession("agy", { cwd: process.cwd(), logger });
+    const currentTurn = {
+      items: [],
+      stepTextByIndex: new Map(),
+      stepPreviewByIndex: new Map(),
+      emittedStepKeys: new Set(),
+      countedUsageSteps: new Set(),
+      syntheticStepSeq: 0,
+      stepUsage: { hasData: false, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, cacheReadTokens: 0 },
+      onProgress: null,
+      settled: false,
+    };
+    session.currentTurn = currentTurn;
+
+    await session.handleStepUpdateEvent(
+      {
+        step_index: 2,
+        state: "ACTIVE",
+        step_type: "tool",
+        tool_name: "edit_file",
+        tool_info: { name: "edit_file", parameters: { TargetFile: "/repo/a.ts" } },
+      },
+      currentTurn,
+    );
+    assert.equal(activeTool(session)?.name, "edit_file");
+    assert.equal(activeTool(session)?.summary, "/repo/a.ts");
+
+    await session.handleStepUpdateEvent(
+      {
+        step_index: 2,
+        state: "FAILED",
+        step_type: "tool",
+        tool_name: "edit_file",
+      },
+      currentTurn,
+    );
     assert.equal(activeTool(session), undefined);
   });
 

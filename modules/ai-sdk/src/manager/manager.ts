@@ -8,6 +8,7 @@ import { getClaudeQuota, type GetClaudeQuotaOptions } from "./quota/claude.js";
 import { getKimiQuota, type GetKimiQuotaOptions } from "./quota/kimi.js";
 import { getCopilotQuota, type GetCopilotQuotaOptions } from "./quota/copilot.js";
 import { getDshQuota, readCachedDshQuota, type DshQuotaOptions } from "./quota/dsh.js";
+import { getAgyQuota, type GetAgyQuotaOptions } from "./quota/agy.js";
 import {
   getExternalQuota,
   getExternalQuotaList,
@@ -16,6 +17,7 @@ import {
 } from "./quota/external.js";
 import { DEFAULT_CODEX_AUTH, resolveDefaultConductorConfig } from "./paths.js";
 import type {
+  AgyQuota,
   AiManagerConfig,
   CodexAccount,
   CodexQuota,
@@ -85,19 +87,19 @@ export class AiManager {
   }
 
   checkInstall(tool: Tool): Promise<InstallStatus> {
-    return checkInstall(tool);
+    return checkInstall(tool, { configPath: this.configPath });
   }
 
   checkInstallAll(): Promise<Record<Tool, InstallStatus>> {
-    return checkInstallAll();
+    return checkInstallAll({ configPath: this.configPath });
   }
 
   checkNetwork(tool: Tool): Promise<NetworkStatus> {
-    return checkNetwork(tool);
+    return checkNetwork(tool, { configPath: this.configPath });
   }
 
   checkNetworkAll(): Promise<Record<Tool, NetworkStatus>> {
-    return checkNetworkAll();
+    return checkNetworkAll({ configPath: this.configPath });
   }
 
   getCodexQuota(opts?: GetCodexQuotaOptions): Promise<CodexQuota> {
@@ -133,6 +135,10 @@ export class AiManager {
   /** Last cached DeepSeek balance, no network call. */
   readCachedDshQuota(opts?: DshQuotaOptions): Promise<DshQuota | null> {
     return readCachedDshQuota({ configPath: this.configPath, ...opts });
+  }
+
+  getAgyQuota(opts?: GetAgyQuotaOptions): Promise<AgyQuota> {
+    return getAgyQuota({ configPath: this.configPath, ...opts });
   }
 
   getExternalQuota(opts: GetExternalQuotaOptions): Promise<ExternalQuota> {

@@ -1,4 +1,5 @@
 import {
+  AGY_CLI_VARIANT,
   BUILT_IN_BACKENDS,
   CHAT_WEB_SESSION_VARIANT,
   CLAUDE_AGENT_SDK_VARIANT,
@@ -14,6 +15,7 @@ import {
   listBuiltInBackends,
   normalizeBuiltInBackend,
 } from "./built-in-backends.js";
+import { AgyCliSession } from "./providers/agy-cli-session.js";
 import { ChatWebSession } from "./providers/chat-web-session.js";
 import { CodexAppServerSession } from "./providers/codex-app-server-session.js";
 import { CodexExecSession } from "./providers/codex-exec-session.js";
@@ -38,6 +40,7 @@ export const KIMI_PRINT_PROVIDER_VARIANT = KIMI_CLI_PRINT_VARIANT;
 export const OPENCODE_PROVIDER_VARIANT = OPENCODE_SDK_VARIANT;
 export const CHAT_WEB_PROVIDER_VARIANT = CHAT_WEB_SESSION_VARIANT;
 export const DSH_PROVIDER_VARIANT = DSH_SDK_VARIANT;
+export const AGY_PROVIDER_VARIANT = AGY_CLI_VARIANT;
 
 const SESSION_FACTORIES_BY_BACKEND = new Map([
   [
@@ -70,6 +73,7 @@ const SESSION_FACTORIES_BY_BACKEND = new Map([
   ["opencode", (backend, options) => new OpencodeSdkSession(backend, options)],
   ["chat-web", (backend, options) => new ChatWebSession(backend, options)],
   ["dsh", (backend, options) => new DshSdkSession(backend, options)],
+  ["agy", (backend, options) => new AgyCliSession(backend, options)],
 ]);
 
 function hasStructuredOutputPreference(options = {}) {
@@ -166,3 +170,4 @@ export { KimiCliSession };
 export { KimiPrintSession };
 export { OpencodeSdkSession };
 export { DshSdkSession };
+export { AgyCliSession };

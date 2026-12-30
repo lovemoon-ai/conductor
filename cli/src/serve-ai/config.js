@@ -104,6 +104,7 @@ export function buildServeAiConfigYaml({
     "  kimi: kimi",
     "  claude: claude",
     "  opencode: opencode",
+    "  agy: agy",
     "",
     "# Optional extra environment variables for AI SDK / backend CLIs.",
     "# envs:",

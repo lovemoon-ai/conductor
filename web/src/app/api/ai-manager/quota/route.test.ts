@@ -77,7 +77,13 @@ describe("GET /api/ai-manager/quota", () => {
 
   it("omits external backends when the daemon has only built-in ones", async () => {
     vi.mocked(realtimeHub.getAgentsForUser).mockReturnValue([
-      { id: "a1", host: "m2", supportedBackends: ["codex", "kimi"], capabilities: [] },
+      {
+        id: "a1",
+        host: "m2",
+        supportedBackends: ["codex", "kimi", "agy", "antigravity", "agy-pro"],
+        runtimeBackendMap: { "agy-pro": "agy" },
+        capabilities: [],
+      },
     ]);
     const req = createMockRequest({
       method: "GET",

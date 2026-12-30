@@ -21,13 +21,16 @@ export async function GET(request: NextRequest) {
       const trimmed = value.trim();
       return trimmed ? [trimmed] : [];
     });
+  const matchedAgent = realtimeHub
+    .getAgentsForUser(ctx.userId)
+    .find((agent) => agent.host === ctx.agentHost);
   // Clients that name none (the CLI) get the daemon's non-built-in backends,
   // same as the web AI Manager page derives from `supportedBackends`.
   const external = requestedExternal.length > 0
     ? requestedExternal
     : externalQuotaBackends(
-        realtimeHub.getAgentsForUser(ctx.userId).find((agent) => agent.host === ctx.agentHost)
-          ?.supportedBackends,
+        matchedAgent?.supportedBackends,
+        matchedAgent?.runtimeBackendMap,
       );
   if (external.length > 0) {
     args.externalQuotaBackends = external;

@@ -66,6 +66,7 @@ import {
   isBuiltInRuntimeBackend,
   isCommandOptionalBuiltInRuntimeBackend,
   isRuntimeSupportedBackend,
+  LEGACY_RUNTIME_BACKEND_ALIASES,
   normalizeRuntimeBackendAlias,
   normalizeRuntimeBackendName,
 } from "./runtime-backends.js";
@@ -377,8 +378,6 @@ const DEFAULT_CLI_LIST = {
   copilot: "copilot",
 };
 
-const LEGACY_RUNTIME_BACKEND_ALIASES = new Set(["code", "claude-code", "open-code", "open_code", "kimi-cli", "kimi-code"]);
-
 function filterConfiguredAllowCliList(allowCliList) {
   if (!allowCliList || typeof allowCliList !== "object") {
     return {};
@@ -436,7 +435,7 @@ function serializeRuntimeBackendMap(runtimeBackendMap) {
 // Backends whose install/auth health can be probed via the AI manager. Others
 // (external providers) are left out of the advertised health map so the web
 // runtime preflight fails open for them.
-const RUNTIME_HEALTH_TOOLS = new Set(["codex", "claude", "copilot", "kimi", "dsh"]);
+const RUNTIME_HEALTH_TOOLS = new Set(["codex", "claude", "copilot", "kimi", "dsh", "agy"]);
 
 function runtimeHealthToolForBackend(backend, runtimeBackendMap) {
   const normalized = String(backend || "").trim().toLowerCase();
@@ -467,18 +466,37 @@ function serializeRuntimeHealth(runtimeHealth) {
 // negative that could wrongly block task creation. Omitting it lets the web
 // preflight fail open for that backend.
 async function computeAdvertisedRuntimeHealth(manager, supportedBackends, runtimeBackendMap) {
-  if (!manager || typeof manager.checkInstallAll !== "function") {
+  if (!manager) {
     return {};
   }
-  const install = await manager.checkInstallAll();
-  const runtimeHealth = {};
+  const backendTools = [];
+  const neededTools = new Set();
   for (const backend of supportedBackends || []) {
     const tool = runtimeHealthToolForBackend(backend, runtimeBackendMap);
     if (!tool) {
       continue;
     }
+    backendTools.push({ backend: String(backend).trim().toLowerCase(), tool });
+    neededTools.add(tool);
+  }
+  if (neededTools.size === 0) {
+    return {};
+  }
+  let install = {};
+  if (typeof manager.checkInstall === "function") {
+    const entries = await Promise.all(
+      [...neededTools].map(async (tool) => [tool, await manager.checkInstall(tool)]),
+    );
+    install = Object.fromEntries(entries);
+  } else if (typeof manager.checkInstallAll === "function") {
+    install = await manager.checkInstallAll();
+  } else {
+    return {};
+  }
+  const runtimeHealth = {};
+  for (const { backend, tool } of backendTools) {
     if (install?.[tool]?.installed) {
-      runtimeHealth[String(backend).trim().toLowerCase()] = "ready";
+      runtimeHealth[backend] = "ready";
     }
   }
   return runtimeHealth;
@@ -727,7 +745,7 @@ export function buildFireSpawnArgs({ selectedBackend, initialContent, launchConf
 
 // Backends whose local session stores the ai-sdk resume module can enumerate.
 // Kept in sync with the server side of the `list_backend_sessions` RPC.
-const LISTABLE_SESSION_BACKENDS = ["claude", "codex", "kimi"];
+const LISTABLE_SESSION_BACKENDS = ["claude", "codex", "kimi", "agy"];
 const DEFAULT_BACKEND_SESSION_LIMIT = 20;
 const MAX_BACKEND_SESSION_LIMIT = 50;
 
@@ -784,29 +802,38 @@ export async function collectBackendSessions({
     backends = listableBackends;
   }
   const sessions = [];
-  for (const backend of backends) {
-    try {
-      const listed = await listSessions(backend, { limit: effectiveLimit });
-      for (const entry of Array.isArray(listed) ? listed : []) {
-        const sessionId = normalizeOptionalString(entry?.sessionId);
-        if (!sessionId) {
-          continue;
-        }
-        sessions.push({
-          backend,
-          session_id: sessionId,
-          session_file_path: normalizeOptionalString(entry?.sessionFilePath),
-          cwd: normalizeOptionalString(entry?.cwd),
-          title: normalizeOptionalString(entry?.title),
-          updated_at: Number.isFinite(entry?.updatedAt) ? new Date(entry.updatedAt).toISOString() : null,
-          first_user_message: normalizeOptionalString(entry?.preview?.firstUserMessage),
-          first_reply: normalizeOptionalString(entry?.preview?.firstReply),
-          last_message: normalizeOptionalString(entry?.preview?.lastMessage?.text),
-          last_message_role: normalizeOptionalString(entry?.preview?.lastMessage?.role),
-        });
+  const results = await Promise.all(
+    backends.map(async (backend) => {
+      try {
+        const listed = await listSessions(backend, { limit: effectiveLimit });
+        return { backend, listed, error: null };
+      } catch (error) {
+        return { backend, listed: null, error: error?.message || String(error) };
       }
-    } catch (error) {
-      errors.push({ backend, message: error?.message || String(error) });
+    }),
+  );
+  for (const { backend, listed, error } of results) {
+    if (error) {
+      errors.push({ backend, message: error });
+      continue;
+    }
+    for (const entry of Array.isArray(listed) ? listed : []) {
+      const sessionId = normalizeOptionalString(entry?.sessionId);
+      if (!sessionId) {
+        continue;
+      }
+      sessions.push({
+        backend,
+        session_id: sessionId,
+        session_file_path: normalizeOptionalString(entry?.sessionFilePath),
+        cwd: normalizeOptionalString(entry?.cwd),
+        title: normalizeOptionalString(entry?.title),
+        updated_at: Number.isFinite(entry?.updatedAt) ? new Date(entry.updatedAt).toISOString() : null,
+        first_user_message: normalizeOptionalString(entry?.preview?.firstUserMessage),
+        first_reply: normalizeOptionalString(entry?.preview?.firstReply),
+        last_message: normalizeOptionalString(entry?.preview?.lastMessage?.text),
+        last_message_role: normalizeOptionalString(entry?.preview?.lastMessage?.role),
+      });
     }
   }
   // ISO 8601 strings compare lexicographically; entries without a timestamp

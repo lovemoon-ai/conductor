@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { SectionCard } from '@/components/common/SectionCard';
 import { useConfirm, useToast } from '@/components/common/FeedbackProvider';
 import { useAgentsStore } from '@/features/agents';
+import { externalQuotaBackends } from '@/lib/agents/external-quota-backends';
 import { getApiClient } from '@/shared/api/client';
 import { useAiManagerStore } from '../store';
 import type { ExternalQuota, ExternalQuotaList, StatusResponse, Tool } from '../types';
@@ -24,8 +25,7 @@ function isManageableHost(host: string): boolean {
   return !host.startsWith('conductor-fire-');
 }
 
-const MANAGED_TOOL_ORDER: Tool[] = ['codex', 'claude', 'kimi', 'copilot', 'dsh'];
-const BUILT_IN_NON_QUOTA_BACKENDS = new Set(['chat-web', 'opencode']);
+const MANAGED_TOOL_ORDER: Tool[] = ['codex', 'claude', 'kimi', 'copilot', 'dsh', 'agy'];
 const TOOL_ALIASES: Record<string, Tool> = {
   codex: 'codex',
   code: 'codex',
@@ -37,6 +37,9 @@ const TOOL_ALIASES: Record<string, Tool> = {
   copilot: 'copilot',
   dsh: 'dsh',
   'deepseek-harness': 'dsh',
+  agy: 'agy',
+  antigravity: 'agy',
+  'antigravity-cli': 'agy',
 };
 
 function normalizeManagedTool(value: unknown): Tool | null {
@@ -70,37 +73,14 @@ function supportedManagedTools(
 // do below).
 function isToolAvailable(tool: Tool, status: StatusResponse | null): boolean {
   if (!status) return false;
-  return status.install[tool]?.installed === true && status.network[tool]?.reachable === true;
+  return status.install?.[tool]?.installed === true && status.network?.[tool]?.reachable === true;
 }
 
 function quotaGridClass(count: number): string {
   if (count <= 1) return 'md:grid-cols-1';
   if (count === 2) return 'md:grid-cols-2';
   if (count === 3) return 'md:grid-cols-3';
-  return 'md:grid-cols-4';
-}
-
-function externalQuotaBackends(
-  backends: string[],
-  runtimeBackendMap?: Record<string, string>,
-): string[] {
-  const out = new Set<string>();
-
-  for (const backend of backends) {
-    const normalizedBackend = backend.trim().toLowerCase();
-    if (!normalizedBackend) continue;
-    const runtimeBackend = runtimeBackendMap?.[backend] ?? runtimeBackendMap?.[normalizedBackend];
-    if (normalizeManagedTool(runtimeBackend) || normalizeManagedTool(backend)) continue;
-    if (
-      BUILT_IN_NON_QUOTA_BACKENDS.has(String(runtimeBackend || '').trim().toLowerCase()) ||
-      BUILT_IN_NON_QUOTA_BACKENDS.has(normalizedBackend)
-    ) {
-      continue;
-    }
-    out.add(normalizedBackend);
-  }
-
-  return [...out];
+  return 'md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4';
 }
 
 function formatPercent(value: number | undefined): string | null {
@@ -289,8 +269,8 @@ export function AiManagerPanel({ initialAgentHost }: AiManagerPanelProps = {}) {
               <ToolStatusRow
                 key={tool}
                 tool={tool}
-                install={status.install[tool]}
-                network={status.network[tool]}
+                install={status.install?.[tool]}
+                network={status.network?.[tool]}
               />
             ))}
           </div>
@@ -443,6 +423,62 @@ export function AiManagerPanel({ initialAgentHost }: AiManagerPanelProps = {}) {
                     ) : null}
                     {quota?.dsh?.error ? (
                       <p className="text-xs text-[var(--error)]">{quota.dsh.error}</p>
+                    ) : null}
+                  </div>
+                );
+              }
+
+              if (tool === 'agy') {
+                const agyQuota = quota?.agy;
+                const rawGroups = Array.isArray(agyQuota?.groups)
+                  ? agyQuota.groups.filter((g) => Boolean(g?.fiveHour || g?.weekly))
+                  : [];
+                const showGroupHeaders = rawGroups.length > 1;
+                const hasTopLevelWindows = Boolean(agyQuota?.fiveHour || agyQuota?.weekly);
+                return (
+                  <div key={tool} className="flex min-w-0 flex-col gap-3">
+                    <div className="text-sm font-semibold text-ink">Antigravity</div>
+                    {!agyQuota ? (
+                      <>
+                        <QuotaBar label="5h" window={undefined} />
+                        <QuotaBar label="Weekly" window={undefined} />
+                      </>
+                    ) : rawGroups.length > 0 ? (
+                      rawGroups.map((group, idx) => (
+                        <div
+                          key={`${group.name || 'group'}-${idx}`}
+                          className="flex min-w-0 flex-col gap-2"
+                        >
+                          {showGroupHeaders ? (
+                            <div
+                              className="truncate text-xs font-medium text-muted"
+                              title={group.name}
+                            >
+                              {group.name}
+                            </div>
+                          ) : null}
+                          {group.fiveHour ? (
+                            <QuotaBar label="5h" window={group.fiveHour} />
+                          ) : null}
+                          {group.weekly ? (
+                            <QuotaBar label="Weekly" window={group.weekly} />
+                          ) : null}
+                        </div>
+                      ))
+                    ) : hasTopLevelWindows ? (
+                      <>
+                        {agyQuota.fiveHour ? (
+                          <QuotaBar label="5h" window={agyQuota.fiveHour} />
+                        ) : null}
+                        {agyQuota.weekly ? (
+                          <QuotaBar label="Weekly" window={agyQuota.weekly} />
+                        ) : null}
+                      </>
+                    ) : !agyQuota.error ? (
+                      <p className="text-sm text-muted">No usage data</p>
+                    ) : null}
+                    {agyQuota?.error ? (
+                      <p className="text-xs text-[var(--error)]">{agyQuota.error}</p>
                     ) : null}
                   </div>
                 );

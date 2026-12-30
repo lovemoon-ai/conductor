@@ -1,9 +1,13 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { BUILT_IN_BACKENDS as BUILT_IN_BACKEND_ENTRIES } from "./built-in-backends.js";
 import { loadEnvConfig } from "./shared.js";
 
-const BUILT_IN_BACKENDS = new Set(["codex", "claude", "copilot", "kimi", "opencode"]);
+const BUILT_IN_BACKENDS = new Set(BUILT_IN_BACKEND_ENTRIES.map((entry) => entry.backend));
+const BUILT_IN_ALIASES = new Set(
+  BUILT_IN_BACKEND_ENTRIES.flatMap((entry) => entry.aliases),
+);
 
 const registryPromises = new Map();
 let externalProviderImportNonce = 0;
@@ -101,7 +105,7 @@ function registerAlias(registry, alias, backend, sourcePath) {
   if (!normalizedAlias) {
     return;
   }
-  if (BUILT_IN_BACKENDS.has(normalizedAlias) && normalizedAlias !== backend) {
+  if ((BUILT_IN_BACKENDS.has(normalizedAlias) || BUILT_IN_ALIASES.has(normalizedAlias)) && normalizedAlias !== backend) {
     throw new Error(
       `External AI SDK provider alias "${normalizedAlias}" from ${sourcePath} conflicts with built-in backend "${normalizedAlias}".`,
     );
@@ -123,7 +127,7 @@ function validateDescriptor(descriptor, sourcePath) {
   if (!backend) {
     throw new Error(`External AI SDK provider module ${sourcePath} is missing provider.backend.`);
   }
-  if (BUILT_IN_BACKENDS.has(backend)) {
+  if (BUILT_IN_BACKENDS.has(backend) || BUILT_IN_ALIASES.has(backend)) {
     throw new Error(
       `External AI SDK provider backend "${backend}" from ${sourcePath} conflicts with a built-in backend.`,
     );

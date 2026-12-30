@@ -112,6 +112,9 @@ describe("ai-sdk resume API", () => {
     assert.equal(resumeProviderForBackend("kimi-cli"), "kimi");
     assert.equal(resumeProviderForBackend("opencode"), "opencode");
     assert.equal(resumeProviderForBackend("open-code"), "opencode");
+    assert.equal(resumeProviderForBackend("agy"), "agy");
+    assert.equal(resumeProviderForBackend("antigravity"), "agy");
+    assert.equal(resumeProviderForBackend("antigravity-cli"), "agy");
     assert.equal(resumeProviderForBackend("unknown"), null);
   });
 
@@ -122,6 +125,8 @@ describe("ai-sdk resume API", () => {
     assert.deepEqual(buildResumeArgsForBackend("copilot", "abc"), ["--resume=abc"]);
     assert.deepEqual(buildResumeArgsForBackend("kimi", "abc"), ["--session", "abc"]);
     assert.deepEqual(buildResumeArgsForBackend("opencode", "abc"), ["--session", "abc"]);
+    assert.deepEqual(buildResumeArgsForBackend("agy", "abc"), ["--conversation", "abc"]);
+    assert.deepEqual(buildResumeArgsForBackend("antigravity", "abc"), ["--conversation", "abc"]);
     assert.deepEqual(buildResumeArgsForBackend("codex", ""), []);
     assert.throws(() => buildResumeArgsForBackend("nope", "abc"), /not supported/);
   });

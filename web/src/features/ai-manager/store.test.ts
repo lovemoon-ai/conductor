@@ -50,6 +50,7 @@ function makeStatus(currentName: string | null): StatusResponse {
       kimi: { installed: false },
       copilot: { installed: false },
       dsh: { installed: false },
+      agy: { installed: false },
     },
     network: {
       codex: { reachable: true, endpoint: '' },
@@ -57,6 +58,7 @@ function makeStatus(currentName: string | null): StatusResponse {
       kimi: { reachable: false, endpoint: '' },
       copilot: { reachable: false, endpoint: '' },
       dsh: { reachable: false, endpoint: '' },
+      agy: { reachable: false, endpoint: '' },
     },
     currentCodexAccount: currentName
       ? makeAccount({ name: currentName, isCurrent: true })

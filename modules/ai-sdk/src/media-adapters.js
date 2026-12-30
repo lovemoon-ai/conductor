@@ -5,6 +5,7 @@ export const UNSUPPORTED_MEDIA_CAPABILITIES = Object.freeze({
 });
 
 export const PROVIDER_MEDIA_CAPABILITIES = Object.freeze({
+  "agy-cli": UNSUPPORTED_MEDIA_CAPABILITIES,
   "chat-web-session": UNSUPPORTED_MEDIA_CAPABILITIES,
   "claude-agent-sdk": Object.freeze({ image: "native" }),
   "codex-app-server": Object.freeze({ image: "native" }),

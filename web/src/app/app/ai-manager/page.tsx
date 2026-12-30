@@ -110,7 +110,10 @@ function AiManagerPageInner() {
     const host = selectedHost ?? agentHost;
     return host ? s.agents.find((agent) => agent.host === host) : undefined;
   });
-  const externalBackendKey = externalQuotaBackends(selectedAgent?.supportedBackends).join(',');
+  const externalBackendKey = externalQuotaBackends(
+    selectedAgent?.supportedBackends,
+    selectedAgent?.runtimeBackendMap,
+  ).join(',');
   const externalBackends = externalBackendKey ? externalBackendKey.split(',') : [];
   const isLoading = useAiManagerStore((s) => {
     const host = selectedHost ?? agentHost;

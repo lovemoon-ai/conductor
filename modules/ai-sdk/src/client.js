@@ -515,6 +515,8 @@ export class RemoteAiSession extends EventEmitter {
       this.sessionInfo = { ...eventPayload };
       if (eventPayload.sessionId) {
         this.threadIdValue = String(eventPayload.sessionId);
+      } else if (eventPayload.sessionIdDeferred === true) {
+        this.threadIdValue = "";
       }
       this.snapshot = {
         ...this.snapshot,

@@ -40,6 +40,15 @@ export {
   type DshQuotaOptions,
 } from "./quota/dsh.js";
 export {
+  getAgyQuota,
+  parseAgyUsagePayload,
+  resolveAgyCommandSpec,
+  resetAgyQuotaCachesForTests,
+  type GetAgyQuotaOptions,
+  type AgyExecImpl,
+  type AgyExecResult,
+} from "./quota/agy.js";
+export {
   getExternalQuota,
   getExternalQuotaList,
   normalizeExternalQuota,
@@ -48,6 +57,8 @@ export {
   type GetExternalQuotaOptions,
 } from "./quota/external.js";
 export type {
+  AgyQuota,
+  AgyQuotaGroup,
   AiManagerConfig,
   CodexAccount,
   CodexQuota,

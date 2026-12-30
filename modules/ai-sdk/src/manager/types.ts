@@ -1,4 +1,4 @@
-export type Tool = "codex" | "claude" | "kimi" | "copilot" | "dsh";
+export type Tool = "codex" | "claude" | "kimi" | "copilot" | "dsh" | "agy";
 export type QuotaSource = "fresh" | "cached" | "stale" | "unknown";
 
 export interface InstallStatus {
@@ -138,6 +138,25 @@ export interface DshQuota {
   balances: DshBalanceInfo[];
   fetchedAt: number;
   source: QuotaSource;
+  error?: string;
+}
+
+/** One model group reported by `agy usage --json` (e.g. Gemini Models, Claude and GPT models). */
+export interface AgyQuotaGroup {
+  name: string;
+  fiveHour?: QuotaWindow;
+  weekly?: QuotaWindow;
+}
+
+/** Google Antigravity CLI account quota reported by `agy usage --json`. */
+export interface AgyQuota {
+  tool: "agy";
+  fiveHour?: QuotaWindow;
+  weekly?: QuotaWindow;
+  groups: AgyQuotaGroup[];
+  fetchedAt: number;
+  source: QuotaSource;
+  raw?: Record<string, unknown>;
   error?: string;
 }
 
