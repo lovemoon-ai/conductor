@@ -1,5 +1,11 @@
 # @love-moon/ai-sdk
 
+## 0.18.4
+
+### Patch Changes
+
+- 2a115cc: Add the Antigravity CLI (`agy`) AI backend: sessions, resume, quota reporting and install support in the AI manager, selectable as `--backend agy` in `conductor fire` and the daemon.
+
 ## 0.18.3
 
 ### Patch Changes

@@ -18,6 +18,26 @@ the changesets per-package output, so the root file's entries match what
 npm consumers see in the package tarballs.
 This project follows [Semantic Versioning](https://semver.org/) where practical.
 
+## [0.18.4] - 2026-12-30
+
+### Released packages
+
+- `@love-moon/conductor-cli` `0.18.4`
+- `@love-moon/conductor-sdk` `0.18.4`
+- `@love-moon/ai-sdk` `0.18.4`
+- `@love-moon/app-sdk` `0.18.4`
+- `@love-moon/chat-web` `0.18.4`
+
+### Changes
+
+### Patch Changes
+
+- 2a115cc: Add the Antigravity CLI (`agy`) AI backend: sessions, resume, quota reporting and install support in the AI manager, selectable as `--backend agy` in `conductor fire` and the daemon.
+- 538295f: `conductor task create --global-backend <backend>@<host>` now accepts `--daemon-host`: in the Default project it names the daemon the AI works on over `conductor remote`, matching the web Create Task dialog.
+- Updated dependencies [2a115cc]
+  - @love-moon/ai-sdk@0.18.4
+  - @love-moon/conductor-sdk@0.18.4
+
 ## [0.18.3] - 2026-12-02
 
 ### Released packages
