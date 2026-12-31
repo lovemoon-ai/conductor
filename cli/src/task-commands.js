@@ -635,6 +635,7 @@ export function hasExtendedCreateOptions(argv) {
     trimmed(argv.daemonHost)
       || (argv.agent && [].concat(argv.agent).length)
       || trimmed(argv.globalBackend)
+      || trimmed(argv.cwd)
       || argv.worktree
       || argv.persistent,
   );
@@ -669,7 +670,10 @@ export function buildExtendedCreateBody(argv, deps, projectId, title) {
     body.backendType = trimmed(argv.backend);
   }
   if (agents.length) body.agents = agents;
-  if (argv.worktree) body.launchConfig = { worktree: true };
+  const launchConfig = {};
+  if (argv.worktree) launchConfig.worktree = true;
+  if (trimmed(argv.cwd)) launchConfig.cwd = trimmed(argv.cwd);
+  if (Object.keys(launchConfig).length > 0) body.launchConfig = launchConfig;
   return body;
 }
 

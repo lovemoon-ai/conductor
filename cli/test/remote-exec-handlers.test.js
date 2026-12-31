@@ -384,3 +384,40 @@ test("resolveWorkspace expands ~ and rejects non-directories", async () => {
   assert.equal(await resolveWorkspace("", dir), path.resolve(dir));
   await assert.rejects(() => resolveWorkspace(filePath, dir), /not a directory/);
 });
+
+test("create_workspace creates distinct scratch directories under workspaceRoot", async () => {
+  const root = await makeTempDir();
+  const handlers = createRemoteExecHandlers({ workspaceRoot: root });
+
+  const first = await handlers.dispatch({ action: "create_workspace", args: {} });
+  const second = await handlers.dispatch({ action: "create_workspace", args: {} });
+
+  assert.equal(first.error, undefined);
+  assert.equal(second.error, undefined);
+  assert.ok(first.result.workspace.startsWith(`${path.resolve(root)}${path.sep}`));
+  assert.ok(second.result.workspace.startsWith(`${path.resolve(root)}${path.sep}`));
+  assert.notEqual(first.result.workspace, second.result.workspace);
+  assert.equal((await fs.stat(first.result.workspace)).isDirectory(), true);
+  assert.equal((await fs.stat(second.result.workspace)).isDirectory(), true);
+});
+
+test("exec enforces guestRoot confinement when configured", async () => {
+  const root = await makeTempDir();
+  const inside = path.join(root, "proj");
+  const outside = await makeTempDir();
+  await fs.mkdir(inside, { recursive: true });
+  const handlers = createRemoteExecHandlers({ defaultWorkspace: root, guestRoot: root });
+
+  const denied = await handlers.dispatch({
+    action: "exec",
+    args: { command: "pwd", workspace: outside },
+  });
+  assert.match(denied.error, /outside the shared workspace root/);
+
+  const allowed = await handlers.dispatch({
+    action: "exec",
+    args: { command: "pwd", workspace: inside },
+  });
+  assert.equal(allowed.error, undefined);
+  assert.equal(allowed.result.workspace, path.resolve(inside));
+});

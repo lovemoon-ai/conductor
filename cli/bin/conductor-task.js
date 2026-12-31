@@ -787,6 +787,7 @@ export async function main(argvInput = hideBin(process.argv), deps = {}) {
             describe: "Multi-agent group member <name>[:backend]; repeat it. The first is the worker, the rest reviewers",
           })
           .option("global-backend", { type: "string", describe: "Run the AI on a global AI backend from settings, as <backend>@<host>" })
+          .option("cwd", { type: "string", describe: "Initial working directory on the daemon (for the unbound Default project)" })
           .option("worktree", { type: "boolean", describe: "Run in a new git worktree on the project's daemon" })
           .option("remote-worktree", { type: "string", hidden: true })
           .option("persistent", { type: "boolean", describe: "Create a persistent task (RFC 0039)" }),

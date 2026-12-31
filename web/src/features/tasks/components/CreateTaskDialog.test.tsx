@@ -140,7 +140,7 @@ describe('CreateTaskDialog', () => {
     projectsState.projects[0].repoRoot = '/repo';
     const draft = {
       title: 'Restore all options', initialContent: 'Implement the mobile fixes', projectId: 'project-1',
-      createWorktree: true, persistent: false, agentHost: 'daemon-a', backendType: 'codex',
+      initialPath: '/Users/me/ws/mobile', createWorktree: true, persistent: false, agentHost: 'daemon-a', backendType: 'codex',
       globalBackendKey: '', workerAgent: 'feature-dev', reviewers: [{ name: 'code-reviewer', backend: 'codex' }], submitError: null,
     };
     sessionStorage.setItem('conductor-create-task-draft:draft-user', JSON.stringify(draft));
@@ -161,7 +161,7 @@ describe('CreateTaskDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create AI Task' }));
     await waitFor(() => expect(createTaskMock).toHaveBeenCalledWith(expect.objectContaining({
       title: draft.title, initialContent: draft.initialContent, projectId: 'project-1',
-      backendType: 'codex', launchConfig: { worktree: true },
+      backendType: 'codex', launchConfig: { worktree: true, cwd: '/Users/me/ws/mobile' },
       agents: [{ name: 'feature-dev' }, { name: 'code-reviewer', backend: 'codex' }],
     })));
     expect(sessionStorage.getItem('conductor-create-task-draft:draft-user')).toBeNull();
@@ -1042,6 +1042,89 @@ describe('CreateTaskDialog', () => {
         projectId: 'project-default',
         agentHost: 'empty',
         globalBackend: { host: 'daemon-a', backend: 'claude' },
+      })));
+    });
+  });
+
+  describe('initial path in default project', () => {
+    it('shows Initial path in Advanced options for the unbound default project and sends launchConfig.cwd', async () => {
+      createTaskMock.mockResolvedValueOnce({ id: 'task-default-cwd' });
+      render(<CreateTaskDialog open onClose={() => {}} />);
+
+      const initialPathInput = screen.getByLabelText('Initial path');
+      fireEvent.change(screen.getByLabelText('Task title'), { target: { value: 'Default with path' } });
+      fireEvent.change(initialPathInput, { target: { value: '  ~/ws/my-app  ' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Create AI Task' }));
+
+      await waitFor(() => expect(createTaskMock).toHaveBeenCalledWith(expect.objectContaining({
+        title: 'Default with path',
+        projectId: 'project-1',
+        agentHost: 'daemon-a',
+        launchConfig: { cwd: '~/ws/my-app' },
+      })));
+    });
+
+    it('hides Initial path for bound projects and bound default projects, and clears it on project switch', async () => {
+      projectsState = {
+        projects: [
+          { id: 'project-default', name: 'Default Project', isDefault: true },
+          { id: 'project-bound', name: 'Bound Project', daemonHost: 'daemon-a', workspacePath: '/repo/bound' },
+        ],
+      };
+      createTaskMock.mockResolvedValueOnce({ id: 'task-bound' });
+      render(<CreateTaskDialog open onClose={() => {}} />);
+
+      const initialPathInput = screen.getByLabelText('Initial path');
+      fireEvent.change(initialPathInput, { target: { value: '/tmp/custom' } });
+      fireEvent.change(screen.getByLabelText('Project'), { target: { value: 'project-bound' } });
+
+      expect(screen.queryByLabelText('Initial path')).toBeNull();
+      fireEvent.change(screen.getByLabelText('Task title'), { target: { value: 'Bound task' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Create AI Task' }));
+
+      await waitFor(() => expect(createTaskMock).toHaveBeenCalledWith(expect.objectContaining({
+        projectId: 'project-bound',
+        launchConfig: null,
+      })));
+
+      // Switching back to the default project starts with a cleared path.
+      fireEvent.change(screen.getByLabelText('Project'), { target: { value: 'project-default' } });
+      expect(screen.getByLabelText('Initial path')).toHaveValue('');
+    });
+
+    it('does not show Initial path when the default project is already bound to a workspace', () => {
+      projectsState = {
+        projects: [
+          { id: 'project-default', name: 'Bound Default', isDefault: true, daemonHost: 'daemon-a', workspacePath: '/repo/d' },
+        ],
+      };
+      render(<CreateTaskDialog open onClose={() => {}} />);
+      expect(screen.queryByLabelText('Initial path')).toBeNull();
+    });
+
+    it('forwards launchConfig.cwd alongside globalBackend in the unbound default project', async () => {
+      projectsState = { projects: [{ id: 'project-default', name: 'Default', isDefault: true }] };
+      agentsState.agents = [
+        { id: 'daemon-1', host: 'daemon-a', supportedBackends: ['claude'], capabilities: ['global_backend_v1'] },
+        { id: 'daemon-2', host: 'daemon-b', supportedBackends: ['codex'], capabilities: ['remote_exec', 'remote_file'] },
+      ];
+      globalBackendsState.backends = [{ host: 'daemon-a', backend: 'claude' }];
+      createTaskMock.mockResolvedValueOnce({ id: 'task-global-cwd' });
+
+      render(<CreateTaskDialog open onClose={() => {}} />);
+      fireEvent.change(screen.getByLabelText('Device'), { target: { value: 'daemon-b' } });
+      fireEvent.change(await screen.findByLabelText('AI backend'), {
+        target: { value: 'global:daemon-a\u0000claude' },
+      });
+      fireEvent.change(screen.getByLabelText('Task title'), { target: { value: 'Remote dir' } });
+      fireEvent.change(screen.getByLabelText('Initial path'), { target: { value: '/data/my-app' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Create AI Task' }));
+
+      await waitFor(() => expect(createTaskMock).toHaveBeenCalledWith(expect.objectContaining({
+        projectId: 'project-default',
+        agentHost: 'daemon-b',
+        globalBackend: { host: 'daemon-a', backend: 'claude' },
+        launchConfig: { cwd: '/data/my-app' },
       })));
     });
   });
