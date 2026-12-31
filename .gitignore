@@ -12,6 +12,8 @@ node_modules
 web/backend/coverage
 web/backend/.env
 *.db
+*.db-wal
+*.db-shm
 !web/backend/conductor.db
 *.spec.js
 *.spec.js.map
