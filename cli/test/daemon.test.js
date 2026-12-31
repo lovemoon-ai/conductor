@@ -12414,6 +12414,240 @@ describe("Daemon", () => {
     }, 500);
   });
 
+  it("expands ~/ in launch_config.cwd when creating a task in the default project", (t, done) => {
+    const expectedHome = process.env.HOME || os.homedir() || "/tmp";
+    const expectedCwd = path.join(expectedHome, "ws", "demo-app");
+    const taskPayload = {
+      task_id: "task-default-tilde-cwd",
+      project_id: "proj-default-project",
+      backend_type: "codex",
+      launch_config: { cwd: "~/ws/demo-app" },
+    };
+
+    const spawnCalls = [];
+    let daemonInstance = null;
+
+    wss.once("connection", (ws) => {
+      ws.send(JSON.stringify({ type: "create_task", payload: taskPayload }));
+    });
+
+    daemonInstance = startDaemon(
+      {
+        BACKEND_URL: `ws://localhost:${port}`,
+        BACKEND_HTTP: `http://localhost:${port}`,
+        WORKSPACE_ROOT: "/tmp/test-ws-tilde-default-project",
+        CLI_PATH: "/tmp/cli.js",
+        DAEMON_NAME: "daemon-tilde-default-project",
+      },
+      {
+        spawn: (cmd, args, opts) => {
+          spawnCalls.push({ cmd, args, opts });
+          return {
+            pid: 41002,
+            kill: () => {},
+            on: () => {},
+            stdout: { on: () => {} },
+            stderr: { on: () => {} },
+          };
+        },
+        mkdirSync: () => {},
+        writeFileSync: () => {},
+        existsSync: (targetPath) => String(targetPath) === expectedCwd,
+        statSync: () => ({ isDirectory: () => true }),
+        readFileSync: () => "",
+        unlinkSync: () => {},
+        renameSync: () => {},
+        createWriteStream: () => ({ on: () => {}, write: () => {}, end: () => {} }),
+        fetch: async (url) => {
+          if (String(url).includes("/api/projects/")) {
+            return { ok: true, json: async () => ({ id: "proj-default-project", metadata: {} }) };
+          }
+          return { ok: true, json: async () => ({}) };
+        },
+      },
+    );
+
+    setTimeout(() => {
+      try {
+        const fireSpawn = spawnCalls.find((call) => call.cmd === process.execPath);
+        assert.ok(fireSpawn, "expected fire to be spawned");
+        assert.strictEqual(fireSpawn.opts.cwd, expectedCwd);
+        assert.strictEqual(fireSpawn.opts.env.PWD, expectedCwd);
+      } finally {
+        if (daemonInstance && typeof daemonInstance.close === "function") {
+          daemonInstance.close();
+        }
+      }
+      done();
+    }, 500);
+  });
+
+  it("fails fast without spawning or mkdir when launch_config.cwd does not exist", (t, done) => {
+    const missingCwd = "/tmp/nonexistent-explicit-cwd-check";
+    const taskPayload = {
+      task_id: "task-default-missing-cwd",
+      project_id: "proj-default-project",
+      backend_type: "codex",
+      launch_config: { cwd: missingCwd },
+    };
+
+    const spawnCalls = [];
+    const mkdirPaths = [];
+    const sentMessages = [];
+    let daemonInstance = null;
+
+    wss.once("connection", (ws) => {
+      ws.on("message", (raw) => {
+        try {
+          sentMessages.push(JSON.parse(String(raw)));
+        } catch {}
+      });
+      ws.send(JSON.stringify({ type: "create_task", payload: taskPayload }));
+    });
+
+    daemonInstance = startDaemon(
+      {
+        BACKEND_URL: `ws://localhost:${port}`,
+        BACKEND_HTTP: `http://localhost:${port}`,
+        WORKSPACE_ROOT: "/tmp/test-ws-missing-cwd",
+        CLI_PATH: "/tmp/cli.js",
+        DAEMON_NAME: "daemon-missing-cwd",
+      },
+      {
+        spawn: (cmd, args, opts) => {
+          spawnCalls.push({ cmd, args, opts });
+          return {
+            pid: 41003,
+            kill: () => {},
+            on: () => {},
+            stdout: { on: () => {} },
+            stderr: { on: () => {} },
+          };
+        },
+        mkdirSync: (dir) => {
+          mkdirPaths.push(String(dir));
+        },
+        writeFileSync: () => {},
+        existsSync: () => false,
+        readFileSync: () => "",
+        unlinkSync: () => {},
+        renameSync: () => {},
+        createWriteStream: () => ({ on: () => {}, write: () => {}, end: () => {} }),
+        fetch: async (url) => {
+          if (String(url).includes("/api/projects/")) {
+            return { ok: true, json: async () => ({ id: "proj-default-project", metadata: {} }) };
+          }
+          return { ok: true, json: async () => ({}) };
+        },
+      },
+    );
+
+    setTimeout(() => {
+      try {
+        const fireSpawn = spawnCalls.find((call) => call.cmd === process.execPath);
+        assert.strictEqual(fireSpawn, undefined, "expected fire not to spawn for missing cwd");
+        assert.ok(
+          !mkdirPaths.includes(missingCwd),
+          `expected missing cwd not to be mkdir'd; got: ${mkdirPaths.join(", ")}`,
+        );
+        const killedUpdate = sentMessages.find(
+          (msg) => msg.type === "task_status_update" && msg.payload?.status === "KILLED",
+        );
+        assert.ok(killedUpdate, "expected KILLED status update");
+        assert.match(String(killedUpdate.payload?.summary || ""), /Workspace path does not exist/);
+      } finally {
+        if (daemonInstance && typeof daemonInstance.close === "function") {
+          daemonInstance.close();
+        }
+      }
+      done();
+    }, 500);
+  });
+
+  it("rejects launch_config.cwd outside CONDUCTOR_GUEST_ROOT on a shared guest daemon", (t, done) => {
+    const prevGuest = process.env.CONDUCTOR_GUEST_SHARE_ID;
+    const prevGuestRoot = process.env.CONDUCTOR_GUEST_ROOT;
+    process.env.CONDUCTOR_GUEST_SHARE_ID = "share-guest-test";
+    process.env.CONDUCTOR_GUEST_ROOT = "/tmp/shared-guest-root";
+
+    const taskPayload = {
+      task_id: "task-guest-outside-cwd",
+      project_id: "proj-default-project",
+      backend_type: "codex",
+      launch_config: { cwd: "/etc" },
+    };
+
+    const spawnCalls = [];
+    const sentMessages = [];
+    let daemonInstance = null;
+
+    wss.once("connection", (ws) => {
+      ws.on("message", (raw) => {
+        try {
+          sentMessages.push(JSON.parse(String(raw)));
+        } catch {}
+      });
+      ws.send(JSON.stringify({ type: "create_task", payload: taskPayload }));
+    });
+
+    daemonInstance = startDaemon(
+      {
+        BACKEND_URL: `ws://localhost:${port}`,
+        BACKEND_HTTP: `http://localhost:${port}`,
+        WORKSPACE_ROOT: "/tmp/shared-guest-root/ws",
+        CLI_PATH: "/tmp/cli.js",
+        DAEMON_NAME: "daemon-guest-cwd",
+      },
+      {
+        spawn: (cmd, args, opts) => {
+          spawnCalls.push({ cmd, args, opts });
+          return {
+            pid: 41004,
+            kill: () => {},
+            on: () => {},
+            stdout: { on: () => {} },
+            stderr: { on: () => {} },
+          };
+        },
+        mkdirSync: () => {},
+        writeFileSync: () => {},
+        existsSync: () => true,
+        statSync: () => ({ isDirectory: () => true }),
+        readFileSync: () => "",
+        unlinkSync: () => {},
+        renameSync: () => {},
+        createWriteStream: () => ({ on: () => {}, write: () => {}, end: () => {} }),
+        fetch: async (url) => {
+          if (String(url).includes("/api/projects/")) {
+            return { ok: true, json: async () => ({ id: "proj-default-project", metadata: {} }) };
+          }
+          return { ok: true, json: async () => ({}) };
+        },
+      },
+    );
+
+    setTimeout(() => {
+      try {
+        const fireSpawn = spawnCalls.find((call) => call.cmd === process.execPath);
+        assert.strictEqual(fireSpawn, undefined, "expected fire not to spawn outside guest root");
+        const killedUpdate = sentMessages.find(
+          (msg) => msg.type === "task_status_update" && msg.payload?.status === "KILLED",
+        );
+        assert.ok(killedUpdate, "expected KILLED status update");
+        assert.match(String(killedUpdate.payload?.summary || ""), /outside the shared workspace root/);
+      } finally {
+        if (prevGuest === undefined) delete process.env.CONDUCTOR_GUEST_SHARE_ID;
+        else process.env.CONDUCTOR_GUEST_SHARE_ID = prevGuest;
+        if (prevGuestRoot === undefined) delete process.env.CONDUCTOR_GUEST_ROOT;
+        else process.env.CONDUCTOR_GUEST_ROOT = prevGuestRoot;
+        if (daemonInstance && typeof daemonInstance.close === "function") {
+          daemonInstance.close();
+        }
+      }
+      done();
+    }, 500);
+  });
+
   it("falls back to a scratch workspace when the resumed session cwd cannot be resolved", (t, done) => {
     const taskPayload = {
       task_id: "task-resume-unresolvable",

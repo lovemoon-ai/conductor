@@ -4043,7 +4043,11 @@ export function startDaemon(config = {}, deps = {}) {
     },
   });
   const remoteExecHandlers = remoteExecEnabled
-    ? createRemoteExecHandlers({ defaultWorkspace: homeDir })
+    ? createRemoteExecHandlers({
+        defaultWorkspace: homeDir,
+        workspaceRoot: WORKSPACE_ROOT,
+        guestRoot: IS_GUEST_DAEMON ? GUEST_ROOT : null,
+      })
     : null;
   const remoteFileHandlers = remoteFileEnabled
     ? createRemoteFileHandlers({
@@ -5938,8 +5942,9 @@ export function startDaemon(config = {}, deps = {}) {
       rejectCreatePtyTaskDuringShutdown(payload);
       return;
     }
+    const configuredCwd = normalizeOptionalString(launchConfig.cwd);
     let taskDir =
-      normalizeOptionalString(launchConfig.cwd) ||
+      (configuredCwd ? expandHomePath(configuredCwd, homeDir) : "") ||
       boundPath;
     // No project path: the shell starts in HOME; the scratch dir below only
     // holds the terminal log.
@@ -7739,7 +7744,7 @@ export function startDaemon(config = {}, deps = {}) {
 
     const configuredCwd = normalizeOptionalString(launchConfig?.cwd);
     if (configuredCwd) {
-      return configuredCwd;
+      return expandHomePath(configuredCwd, homeDir);
     }
 
     const boundPath = await getProjectLocalPath(projectId);
@@ -7920,13 +7925,41 @@ export function startDaemon(config = {}, deps = {}) {
       let logPath;
       let runTimestampPart = null;
 
+      const configuredCwd = normalizeOptionalString(launchConfig.cwd);
+      const expandedConfiguredCwd = configuredCwd
+        ? expandHomePath(configuredCwd, homeDir)
+        : "";
+      if (
+        expandedConfiguredCwd &&
+        IS_GUEST_DAEMON &&
+        GUEST_ROOT &&
+        !isPathInsideGuestRoot(expandedConfiguredCwd, GUEST_ROOT)
+      ) {
+        throw new Error(`Path is outside the shared workspace root (${GUEST_ROOT})`);
+      }
+
+      const worktreeWorkspace = await ensureTaskWorktree({
+        taskId,
+        projectId,
+        launchConfig,
+      });
+      const usedExplicitCwd = !worktreeWorkspace && Boolean(expandedConfiguredCwd);
+      if (usedExplicitCwd) {
+        if (!existsSyncFn(expandedConfiguredCwd)) {
+          throw new Error(
+            `Workspace path does not exist on daemon ${AGENT_NAME}: ${configuredCwd}`,
+          );
+        }
+        if (!statSyncFn(expandedConfiguredCwd).isDirectory()) {
+          throw new Error(
+            `Workspace path is not a directory on daemon ${AGENT_NAME}: ${configuredCwd}`,
+          );
+        }
+      }
+
       const resolvedTaskWorkspace =
-        (await ensureTaskWorktree({
-          taskId,
-          projectId,
-          launchConfig,
-        })) ||
-        normalizeOptionalString(launchConfig.cwd) ||
+        worktreeWorkspace ||
+        expandedConfiguredCwd ||
         boundPath ||
         (await resolveSessionResumeCwd({
           backendType: requestedBackend,
@@ -8029,10 +8062,12 @@ export function startDaemon(config = {}, deps = {}) {
         }
       }
 
-      try {
-        mkdirSyncFn(taskDir, { recursive: true });
-      } catch (err) {
-        logError(`Failed to ensure task workspace ${taskDir}: ${err?.message || err}`);
+      if (!usedExplicitCwd) {
+        try {
+          mkdirSyncFn(taskDir, { recursive: true });
+        } catch (err) {
+          logError(`Failed to ensure task workspace ${taskDir}: ${err?.message || err}`);
+        }
       }
 
       let logStream;

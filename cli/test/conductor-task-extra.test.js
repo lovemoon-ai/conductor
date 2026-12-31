@@ -371,6 +371,29 @@ describe("conductor task create / resume / list extensions", () => {
     assert.equal(calls[0].body.agentHost, "mac");
   });
 
+  it("create --cwd sends launchConfig.cwd (including alongside --global-backend)", async () => {
+    const { deps } = sdkDeps();
+    const local = await runWithFetch(
+      main,
+      ["create", "--title", "Cwd", "--daemon-host", "mac", "--cwd", "~/ws/demo"],
+      { "POST /api/tasks": { id: "t8", title: "Cwd" } },
+      deps,
+    );
+    assert.equal(local.code, 0, local.err);
+    assert.deepEqual(local.calls[0].body.launchConfig, { cwd: "~/ws/demo" });
+
+    const remote = await runWithFetch(
+      main,
+      ["create", "--title", "RemoteCwd", "--global-backend", "claude@l20", "--daemon-host", "mac", "--cwd", "/data/demo"],
+      { "POST /api/tasks": { id: "t9", title: "RemoteCwd" } },
+      deps,
+    );
+    assert.equal(remote.code, 0, remote.err);
+    assert.deepEqual(remote.calls[0].body.globalBackend, { host: "l20", backend: "claude" });
+    assert.equal(remote.calls[0].body.agentHost, "mac");
+    assert.deepEqual(remote.calls[0].body.launchConfig, { cwd: "/data/demo" });
+  });
+
   it("create still accepts the older <host>:<backend> form and rejects a malformed one", async () => {
     const { deps } = sdkDeps();
     const legacy = await runWithFetch(

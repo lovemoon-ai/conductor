@@ -3896,14 +3896,21 @@ describe("/api/tasks", () => {
         expect(firstMessage.content).not.toContain("READ-ONLY copy");
       });
 
-      it("runs a default-project task's AI on the global backend against the picked daemon's home", async () => {
+      it("runs a default-project task's AI on the global backend in a temporary workspace on the picked daemon", async () => {
         mockPrismaQuery(db.project.findFirst).mockImplementation(async ({ where }: any) =>
           where?.id === "proj-default" ? (defaultProject as any) : null,
         );
-        requestRemoteExecMock.mockResolvedValueOnce({ ok: true, action: "exec", result: { workspace: "/home/b" } });
+        requestRemoteExecMock.mockResolvedValueOnce({
+          ok: true,
+          action: "create_workspace",
+          result: { workspace: "/home/b/ws/2026-12-31/09-25-00_remote_abcd1234" },
+        });
         const response = await postGlobal({ project_id: "proj-default" });
         expect(response.status).toBe(200);
-        expect(requestRemoteExecMock).toHaveBeenCalledWith(expect.objectContaining({ agentHost: "daemon-b" }));
+        expect(requestRemoteExecMock).toHaveBeenCalledWith(expect.objectContaining({
+          agentHost: "daemon-b",
+          action: "create_workspace",
+        }));
 
         const created = createdData();
         expect(created.projectId).toBe("proj-default");
@@ -3914,10 +3921,174 @@ describe("/api/tasks", () => {
         expect(launchConfig.remoteWorkspace).toEqual({
           host: "daemon-b",
           projectId: "proj-default",
-          repoRoot: "/home/b",
-          workspacePath: "/home/b",
+          repoRoot: "/home/b/ws/2026-12-31/09-25-00_remote_abcd1234",
+          workspacePath: "/home/b/ws/2026-12-31/09-25-00_remote_abcd1234",
         });
         expect(JSON.parse(created.metadata).globalBackend).toEqual({ host: "daemon-a", backend: "claude" });
+      });
+
+      it("runs a default-project global task in an explicit initial path on the picked daemon", async () => {
+        mockPrismaQuery(db.project.findFirst).mockImplementation(async ({ where }: any) =>
+          where?.id === "proj-default" ? (defaultProject as any) : null,
+        );
+        requestRemoteExecMock.mockResolvedValueOnce({
+          ok: true,
+          action: "exec",
+          result: { workspace: "/home/b/ws/demo" },
+        });
+        const response = await postGlobal({
+          project_id: "proj-default",
+          launch_config: { cwd: "~/ws/demo" },
+        });
+        expect(response.status).toBe(200);
+        expect(requestRemoteExecMock).toHaveBeenCalledWith(expect.objectContaining({
+          agentHost: "daemon-b",
+          args: expect.objectContaining({ command: "pwd", workspace: "~/ws/demo" }),
+        }));
+
+        const created = createdData();
+        const launchConfig = JSON.parse(created.launchConfig);
+        expect(launchConfig.cwd).toBeUndefined();
+        expect(launchConfig.remoteWorkspace).toEqual({
+          host: "daemon-b",
+          projectId: "proj-default",
+          repoRoot: "/home/b/ws/demo",
+          workspacePath: "/home/b/ws/demo",
+        });
+      });
+
+      it("validates and canonicalizes launch_config.cwd for a local default-project task", async () => {
+        mockPrismaQuery(db.project.findFirst).mockImplementation(async ({ where }: any) =>
+          where?.id === "proj-default" ? (defaultProject as any) : null,
+        );
+        vi.mocked(realtimeHub.getAgentsForUser).mockReturnValue([
+          { ...bothOnline[1], supportedBackends: ["codex"] },
+        ] as any);
+        requestRemoteExecMock.mockResolvedValueOnce({
+          ok: true,
+          action: "exec",
+          result: { workspace: "/home/b/ws/demo" },
+        });
+        const response = await POST(createMockRequest({
+          method: "POST",
+          token: createTestToken("user-1"),
+          body: {
+            project_id: "proj-default",
+            title: "Local default with cwd",
+            agent_host: "daemon-b",
+            backend_type: "codex",
+            launch_config: { cwd: "~/ws/demo" },
+          },
+        }));
+        expect(response.status).toBe(200);
+        expect(requestRemoteExecMock).toHaveBeenCalledWith(expect.objectContaining({
+          agentHost: "daemon-b",
+          args: expect.objectContaining({ command: "pwd", workspace: "~/ws/demo" }),
+        }));
+        const created = createdData();
+        expect(JSON.parse(created.launchConfig).cwd).toBe("/home/b/ws/demo");
+      });
+
+      it("rejects a relative or missing launch_config.cwd for a local default-project task", async () => {
+        mockPrismaQuery(db.project.findFirst).mockImplementation(async ({ where }: any) =>
+          where?.id === "proj-default" ? (defaultProject as any) : null,
+        );
+        vi.mocked(realtimeHub.getAgentsForUser).mockReturnValue([
+          { ...bothOnline[1], supportedBackends: ["codex"] },
+        ] as any);
+
+        const relativeResp = await POST(createMockRequest({
+          method: "POST",
+          token: createTestToken("user-1"),
+          body: {
+            project_id: "proj-default",
+            title: "Relative cwd",
+            agent_host: "daemon-b",
+            backend_type: "codex",
+            launch_config: { cwd: "ws/demo" },
+          },
+        }));
+        expect(relativeResp.status).toBe(400);
+        expect((await extractJson(relativeResp)).error).toMatch(/absolute path or start with ~/);
+        expect(db.task.create).not.toHaveBeenCalled();
+
+        requestRemoteExecMock.mockResolvedValueOnce({
+          ok: false,
+          reason: "remote_error",
+          message: "workspace does not exist: /home/b/missing",
+        });
+        const missingResp = await POST(createMockRequest({
+          method: "POST",
+          token: createTestToken("user-1"),
+          body: {
+            project_id: "proj-default",
+            title: "Missing cwd",
+            agent_host: "daemon-b",
+            backend_type: "codex",
+            launch_config: { cwd: "/home/b/missing" },
+          },
+        }));
+        expect(missingResp.status).toBe(400);
+        expect((await extractJson(missingResp)).error).toBe("workspace does not exist: /home/b/missing");
+        expect(db.task.create).not.toHaveBeenCalled();
+
+        requestRemoteExecMock.mockResolvedValueOnce({
+          ok: false,
+          reason: "timeout",
+          message: "daemon did not respond within 5000ms",
+        });
+        const timeoutResp = await POST(createMockRequest({
+          method: "POST",
+          token: createTestToken("user-1"),
+          body: {
+            project_id: "proj-default",
+            title: "Timeout cwd",
+            agent_host: "daemon-b",
+            backend_type: "codex",
+            launch_config: { cwd: "/home/b/slow" },
+          },
+        }));
+        expect(timeoutResp.status).toBe(409);
+        expect((await extractJson(timeoutResp)).error).toBe(
+          "Could not validate working directory on daemon-b: daemon did not respond within 5000ms",
+        );
+        expect(db.task.create).not.toHaveBeenCalled();
+      });
+
+      it("forwards launch_config.cwd without remote_exec validation when the daemon lacks remote_exec", async () => {
+        mockPrismaQuery(db.project.findFirst).mockImplementation(async ({ where }: any) =>
+          where?.id === "proj-default" ? (defaultProject as any) : null,
+        );
+        vi.mocked(realtimeHub.getAgentsForUser).mockReturnValue([
+          { id: "b", host: "daemon-b", supportedBackends: ["codex"], capabilities: [] },
+        ] as any);
+        const response = await POST(createMockRequest({
+          method: "POST",
+          token: createTestToken("user-1"),
+          body: {
+            project_id: "proj-default",
+            title: "No remote_exec",
+            agent_host: "daemon-b",
+            backend_type: "codex",
+            launch_config: { cwd: "~/ws/demo" },
+          },
+        }));
+        expect(response.status).toBe(200);
+        expect(requestRemoteExecMock).not.toHaveBeenCalled();
+        expect(JSON.parse(createdData().launchConfig).cwd).toBe("~/ws/demo");
+      });
+
+      it("rejects malformed launch_config before calling remote_exec for global_backend", async () => {
+        mockPrismaQuery(db.project.findFirst).mockImplementation(async ({ where }: any) =>
+          where?.id === "proj-default" ? (defaultProject as any) : null,
+        );
+        const response = await postGlobal({
+          project_id: "proj-default",
+          launch_config: "not-an-object",
+        });
+        expect(response.status).toBe(400);
+        expect((await extractJson(response)).error).toBe("launch_config must be an object");
+        expect(requestRemoteExecMock).not.toHaveBeenCalled();
       });
 
       it("refuses a bound project's global task aimed at another code daemon", async () => {

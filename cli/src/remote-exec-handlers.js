@@ -5,8 +5,9 @@ import { randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 
 import { resolveUserHome } from "./conductor-paths.js";
+import { isPathInsideGuestRoot } from "./guest-daemon.js";
 
-const VALID_ACTIONS = new Set(["exec", "status", "cancel"]);
+const VALID_ACTIONS = new Set(["exec", "status", "cancel", "create_workspace"]);
 const MAX_TAIL_CHARS = 64_000;
 const MAX_RUNS = 200;
 const MAX_CONCURRENT_RUNS = 32;
@@ -39,10 +40,16 @@ export const REMOTE_EXEC_RUN_ID_CAPABILITY = "remote_exec_run_id";
  * @param {object} opts
  * @param {typeof spawn} [opts.spawnFn]
  * @param {string} [opts.defaultWorkspace] cwd used when the request omits one
+ * @param {string} [opts.workspaceRoot] root directory for auto-created scratch task workspaces
+ * @param {string|null} [opts.guestRoot] optional confinement root for shared guest daemons
  */
 export function createRemoteExecHandlers(opts = {}) {
   const spawnFn = opts.spawnFn || spawn;
   const defaultWorkspace = opts.defaultWorkspace || resolveUserHome();
+  const workspaceRoot = opts.workspaceRoot || path.join(defaultWorkspace, "ws");
+  const guestRoot = typeof opts.guestRoot === "string" && opts.guestRoot.trim()
+    ? opts.guestRoot.trim()
+    : null;
   const runs = new Map();
 
   async function exec(args = {}) {
@@ -75,6 +82,9 @@ export function createRemoteExecHandlers(opts = {}) {
       );
     }
     const cwd = await resolveWorkspace(args.workspace ?? args.workspace_path, defaultWorkspace);
+    if (guestRoot && !isPathInsideGuestRoot(cwd, guestRoot)) {
+      throw new Error(`Path is outside the shared workspace root (${guestRoot})`);
+    }
     const env = buildExecEnv(args.env);
     // ...including one that landed while `stat` above was still pending.
     if (runId && runs.has(runId)) return attach(runs.get(runId));
@@ -173,6 +183,27 @@ export function createRemoteExecHandlers(opts = {}) {
   }
 
   /**
+   * Create an isolated per-task scratch directory under the daemon's
+   * `workspaceRoot`, matching the date/timestamp layout of local Default
+   * Project tasks (`<workspaceRoot>/<YYYY-MM-DD>/<HH-MM-SS>_remote_<id>`).
+   */
+  async function createWorkspace() {
+    const now = new Date();
+    const formatted = now.toLocaleString("sv-SE", {
+      timeZone: "Asia/Shanghai",
+      hour12: false,
+    });
+    const [datePart = "1970-01-01", timePart = "00:00:00"] = formatted.split(" ");
+    const runTimestampPart = timePart.replace(/:/g, "-");
+    const suffix = randomUUID().replace(/-/g, "").slice(0, 8);
+    const dir = path.resolve(
+      path.join(workspaceRoot, datePart, `${runTimestampPart}_remote_${suffix}`),
+    );
+    await fsp.mkdir(dir, { recursive: true });
+    return { workspace: dir };
+  }
+
+  /**
    * Run a single action and return a `result` object, never throwing.
    * @param {{action:string,args?:object}} payload
    */
@@ -189,6 +220,8 @@ export function createRemoteExecHandlers(opts = {}) {
           return { result: await status(payload?.args ?? {}) };
         case "cancel":
           return { result: await cancel(payload?.args ?? {}) };
+        case "create_workspace":
+          return { result: await createWorkspace() };
         default:
           return { error: `unhandled action: ${action}` };
       }
@@ -197,7 +230,7 @@ export function createRemoteExecHandlers(opts = {}) {
     }
   }
 
-  return { dispatch, runs, defaultWorkspace };
+  return { dispatch, runs, defaultWorkspace, workspaceRoot };
 }
 
 /**
@@ -305,7 +338,7 @@ function expandHome(raw) {
   if (raw === "~") {
     return resolveUserHome();
   }
-  if (raw.startsWith("~/")) {
+  if (raw.startsWith("~/") || raw.startsWith("~\\")) {
     return path.join(resolveUserHome(), raw.slice(2));
   }
   return raw;

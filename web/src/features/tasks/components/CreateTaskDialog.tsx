@@ -94,6 +94,8 @@ interface CreateTaskDialogFormState {
    */
   initialContent: string;
   projectId: string;
+  /** Initial working directory for tasks in the unbound default project. */
+  initialPath: string;
   createWorktree: boolean;
   /** RFC 0039: create the task as a persistent task. */
   persistent: boolean;
@@ -115,6 +117,7 @@ type CreateTaskDialogAction =
   | { type: 'set-title'; title: string }
   | { type: 'set-initial-content'; initialContent: string }
   | { type: 'set-project'; projectId: string }
+  | { type: 'set-initial-path'; initialPath: string }
   | { type: 'set-create-worktree'; createWorktree: boolean }
   | { type: 'set-persistent'; persistent: boolean }
   | { type: 'set-agent-host'; agentHost: string }
@@ -127,6 +130,7 @@ const initialCreateTaskDialogFormState: CreateTaskDialogFormState = {
   title: '',
   initialContent: '',
   projectId: '',
+  initialPath: '',
   createWorktree: false,
   persistent: false,
   agentHost: '',
@@ -142,6 +146,7 @@ const taskDraftSchema = z.object({
   title: z.string(),
   initialContent: z.string(),
   projectId: z.string(),
+  initialPath: z.string().default(''),
   createWorktree: z.boolean(),
   persistent: z.boolean().default(false),
   agentHost: z.string(),
@@ -174,11 +179,14 @@ function createTaskDialogReducer(
       return {
         ...state,
         projectId: action.projectId,
+        initialPath: '',
         createWorktree: false,
         workerAgent: '',
         reviewers: [],
         submitError: null,
       };
+    case 'set-initial-path':
+      return { ...state, initialPath: action.initialPath, submitError: null };
     case 'set-create-worktree':
       return { ...state, createWorktree: action.createWorktree, submitError: null };
     case 'set-persistent':
@@ -248,6 +256,7 @@ export function CreateTaskDialog({
     title,
     initialContent,
     projectId: requestedProjectId,
+    initialPath,
     createWorktree: requestedCreateWorktree,
     persistent,
     agentHost: requestedAgentHost,
@@ -348,6 +357,7 @@ export function CreateTaskDialog({
     ? projectRecord.repoRoot
     : null;
   const isBoundProject = Boolean(boundDaemonHost) && !isDefaultProject;
+  const canSetInitialPath = isDefaultProject && !boundWorkspacePath;
   const selectedProjectSupportsWorktree = Boolean(projectRepoRoot);
   const canCreateTaskWorktree = selectedProjectSupportsWorktree;
   const createWorktree = canCreateTaskWorktree ? requestedCreateWorktree : false;
@@ -481,7 +491,15 @@ export function CreateTaskDialog({
     }
     // RFC 0033: assemble the multi-agent group.
     const trimmedInitialContent = initialContent.trim();
+    const trimmedInitialPath = canSetInitialPath ? initialPath.trim() : '';
     const agents = selectedGlobalBackend ? null : buildAgentGroupRequest({ workerAgent, reviewers });
+    const launchConfig: Record<string, unknown> = {};
+    if (createWorktree) {
+      launchConfig.worktree = true;
+    }
+    if (trimmedInitialPath) {
+      launchConfig.cwd = trimmedInitialPath;
+    }
 
     setIsSubmitting(true);
     dispatch({ type: 'set-submit-error', submitError: null });
@@ -504,7 +522,7 @@ export function CreateTaskDialog({
         ...(agents ? { agents } : {}),
         ...(trimmedInitialContent ? { initialContent: trimmedInitialContent } : {}),
         ...(persistent ? { metadata: { persistent: { enabled: true } } } : {}),
-        launchConfig: createWorktree ? { worktree: true } : null,
+        launchConfig: Object.keys(launchConfig).length > 0 ? launchConfig : null,
       });
       clearDeviceSetupDraft(draftKey);
       dispatch({ type: 'reset' });
@@ -786,6 +804,30 @@ export function CreateTaskDialog({
                   className="webapp-input w-full"
                 />
               </div>
+
+              {canSetInitialPath ? (
+                <div>
+                  <div className="mb-2 flex items-center gap-2">
+                    <label htmlFor="create-task-initial-path" className="block text-sm font-medium">
+                      Initial path <span className="font-normal text-muted">(optional)</span>
+                    </label>
+                    <HelpTip label="initial path">
+                      {`Directory on ${agentHost || 'the selected device'} to start this task in. Leave blank to use a temporary workspace.`}
+                    </HelpTip>
+                  </div>
+                  <input
+                    id="create-task-initial-path"
+                    type="text"
+                    aria-label="Initial path"
+                    value={initialPath}
+                    onChange={(e) => {
+                      dispatch({ type: 'set-initial-path', initialPath: e.target.value });
+                    }}
+                    placeholder="/path/to/project or ~/path/to/project"
+                    className="webapp-input w-full font-mono text-sm"
+                  />
+                </div>
+              ) : null}
 
               <div className="rounded-xl border border-border p-4">
                 <label htmlFor="create-task-persistent" className="flex cursor-pointer items-start gap-3">

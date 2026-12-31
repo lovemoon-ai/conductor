@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { realtimeHub, type RemoteExecResponse } from "./hub";
 
-export type RemoteExecAction = "exec" | "status" | "cancel";
+export type RemoteExecAction = "exec" | "status" | "cancel" | "create_workspace";
 
 export interface RequestRemoteExecOptions {
   userId: string;

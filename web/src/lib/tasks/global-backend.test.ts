@@ -206,17 +206,17 @@ describe("resolveGlobalBackendMount", () => {
     });
   });
 
-  it("works in the picked daemon's home for the unbound default project", async () => {
+  it("creates a temporary workspace on the picked daemon for the unbound default project", async () => {
     vi.mocked(requestRemoteExec).mockResolvedValueOnce({
       ok: true,
-      action: "exec",
-      result: { workspace: "/Users/a", status: "completed" },
+      action: "create_workspace",
+      result: { workspace: "/Users/a/ws/2026-12-31/09-25-00_remote_abcd1234" },
     });
     const result = await resolve({ project: defaultProject, codeHost: "macmini" });
     expect(requestRemoteExec).toHaveBeenCalledWith(expect.objectContaining({
       userId: "user-1",
       agentHost: "macmini",
-      action: "exec",
+      action: "create_workspace",
     }));
     expect(result).toEqual({
       mountProject: defaultProject,
@@ -225,16 +225,153 @@ describe("resolveGlobalBackendMount", () => {
       backend: "codex",
       localClonePath: null,
       remoteWorktree: null,
-      remoteWorkspace: { host: "macmini", projectId: "proj-default", repoRoot: "/Users/a", workspacePath: "/Users/a" },
+      remoteWorkspace: {
+        host: "macmini",
+        projectId: "proj-default",
+        repoRoot: "/Users/a/ws/2026-12-31/09-25-00_remote_abcd1234",
+        workspacePath: "/Users/a/ws/2026-12-31/09-25-00_remote_abcd1234",
+      },
       metadata: { globalBackend: { host: "ubuntu", backend: "codex" } },
     });
   });
 
-  it("refuses the default project when its daemon's home cannot be resolved", async () => {
+  it("falls back to mkdir via exec on older daemons that do not support create_workspace", async () => {
+    vi.mocked(requestRemoteExec)
+      .mockResolvedValueOnce({
+        ok: false,
+        reason: "remote_error",
+        message: "unknown action: create_workspace",
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        action: "exec",
+        result: {
+          status: "completed",
+          stdoutTail: "/Users/a/ws/2026-12-31/09-25-00_remote_deadbeef\n",
+        },
+      });
+    const result = await resolve({ project: defaultProject, codeHost: "macmini" });
+    expect(requestRemoteExec).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      agentHost: "macmini",
+      action: "create_workspace",
+    }));
+    expect(requestRemoteExec).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      agentHost: "macmini",
+      action: "exec",
+      args: expect.objectContaining({ command: "sh" }),
+    }));
+    expect(result).toMatchObject({
+      remoteWorkspace: {
+        host: "macmini",
+        projectId: "proj-default",
+        repoRoot: "/Users/a/ws/2026-12-31/09-25-00_remote_deadbeef",
+        workspacePath: "/Users/a/ws/2026-12-31/09-25-00_remote_deadbeef",
+      },
+    });
+  });
+
+  it("falls back to reported home on older Windows daemons lacking both create_workspace and sh", async () => {
+    vi.mocked(requestRemoteExec)
+      .mockResolvedValueOnce({
+        ok: false,
+        reason: "remote_error",
+        message: "unknown action: create_workspace",
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        action: "exec",
+        result: {
+          status: "failed",
+          error: "spawn sh ENOENT",
+          stdoutTail: "",
+          workspace: "C:\\Users\\alice",
+        },
+      });
+    const result = await resolve({ project: defaultProject, codeHost: "macmini" });
+    expect(result).toMatchObject({
+      remoteWorkspace: {
+        host: "macmini",
+        projectId: "proj-default",
+        repoRoot: "C:\\Users\\alice",
+        workspacePath: "C:\\Users\\alice",
+      },
+    });
+  });
+
+  it("surfaces the shell error detail when the old-daemon fallback fails", async () => {
+    vi.mocked(requestRemoteExec)
+      .mockResolvedValueOnce({
+        ok: false,
+        reason: "remote_error",
+        message: "unknown action: create_workspace",
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        action: "exec",
+        result: {
+          status: "failed",
+          stderrTail: "mkdir: permission denied\n",
+          stdoutTail: "",
+          workspace: "/Users/a",
+        },
+      });
+    expect(await resolve({ project: defaultProject, codeHost: "macmini" })).toEqual({
+      error: "Could not create a temporary workspace on macmini: mkdir: permission denied",
+      status: 409,
+    });
+  });
+
+  it("refuses the default project when its daemon cannot create a temporary workspace", async () => {
     vi.mocked(requestRemoteExec).mockResolvedValueOnce({ ok: false, reason: "timeout", message: "daemon did not respond" });
     expect(await resolve({ project: defaultProject, codeHost: "macmini" })).toEqual({
       error: "Could not resolve a working directory on macmini: daemon did not respond",
       status: 409,
+    });
+  });
+
+  it("uses an explicit requestedCwd on the picked daemon for the unbound default project", async () => {
+    vi.mocked(requestRemoteExec).mockResolvedValueOnce({
+      ok: true,
+      action: "exec",
+      result: { workspace: "/Users/a/ws/demo", status: "completed" },
+    });
+    const result = await resolve({
+      project: defaultProject,
+      codeHost: "macmini",
+      requestedCwd: "~/ws/demo",
+    });
+    expect(requestRemoteExec).toHaveBeenCalledWith(expect.objectContaining({
+      userId: "user-1",
+      agentHost: "macmini",
+      action: "exec",
+      args: expect.objectContaining({ command: "pwd", workspace: "~/ws/demo" }),
+    }));
+    expect(result).toMatchObject({
+      mountProject: defaultProject,
+      agentHost: "ubuntu",
+      backend: "codex",
+      remoteWorkspace: {
+        host: "macmini",
+        projectId: "proj-default",
+        repoRoot: "/Users/a/ws/demo",
+        workspacePath: "/Users/a/ws/demo",
+      },
+    });
+  });
+
+  it("returns 400 when requestedCwd does not exist on the picked daemon", async () => {
+    vi.mocked(requestRemoteExec).mockResolvedValueOnce({
+      ok: false,
+      reason: "remote_error",
+      message: "workspace does not exist: /Users/a/ws/missing",
+    });
+    expect(await resolve({
+      project: defaultProject,
+      codeHost: "macmini",
+      requestedCwd: "/Users/a/ws/missing",
+    })).toEqual({
+      error: "workspace does not exist: /Users/a/ws/missing",
+      status: 400,
     });
   });
 

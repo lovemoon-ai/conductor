@@ -11,6 +11,7 @@
  * project directory (`remoteWorkspace`).
  */
 
+import { randomUUID } from "node:crypto";
 import type { Project } from "@prisma/client";
 import { db } from "@/lib/db";
 import { ensureDefaultProject } from "@/lib/auth/service";
@@ -101,6 +102,8 @@ export const resolveGlobalBackendMount = async (args: {
   connectedAgents: Array<{ host: string; capabilities: string[] }>;
   /** For the unbound default project: the daemon the user picked to work on. */
   codeHost?: string | null;
+  /** For the unbound default project: an explicit initial directory on `codeHost`. */
+  requestedCwd?: string | null;
 }): Promise<GlobalBackendMount | ErrorResult | { local: true }> => {
   const { project, request } = args;
   if (args.tokenScope === "daemon_share") {
@@ -116,8 +119,9 @@ export const resolveGlobalBackendMount = async (args: {
       status: 409,
     };
   }
-  // The unbound default project has no directory: the AI works in the home
-  // directory of the daemon the user picked, as a local default task would.
+  // The unbound default project has no fixed directory: when the user leaves
+  // Initial path blank, create an isolated temporary workspace on the picked
+  // code daemon (matching local default-project tasks).
   const unboundCodeHost = project.daemonHost ? null : normalizeOptionalString(args.codeHost);
   const projectHost = normalizeOptionalString(project.daemonHost) ?? unboundCodeHost;
   if (!projectHost || (!unboundCodeHost && !normalizeOptionalString(project.workspacePath))) {
@@ -196,22 +200,116 @@ export const resolveGlobalBackendMount = async (args: {
 
   let workspacePath = normalizeOptionalString(project.workspacePath);
   if (!workspacePath) {
-    // An exec without a workspace runs in the daemon's home and reports it back.
-    const probe = await requestRemoteExec({
-      userId: args.userId,
-      agentHost: projectHost,
-      action: "exec",
-      args: { command: "pwd", timeoutMs: 2_000 },
-      timeoutMs: 5_000,
-    });
-    workspacePath = probe.ok
-      ? normalizeOptionalString((probe.result as { workspace?: unknown } | null)?.workspace)
-      : null;
-    if (!workspacePath) {
-      return {
-        error: `Could not resolve a working directory on ${projectHost}${probe.ok ? "" : `: ${probe.message}`}`,
-        status: 409,
-      };
+    const requestedWorkspace = normalizeOptionalString(args.requestedCwd);
+    if (requestedWorkspace) {
+      // Expand ~, verify the directory exists on `projectHost`, and get its
+      // canonical absolute path.
+      const probe = await requestRemoteExec({
+        userId: args.userId,
+        agentHost: projectHost,
+        action: "exec",
+        args: {
+          command: "pwd",
+          workspace: requestedWorkspace,
+          timeoutMs: 2_000,
+        },
+        timeoutMs: 5_000,
+      });
+      workspacePath = probe.ok
+        ? normalizeOptionalString((probe.result as { workspace?: unknown } | null)?.workspace)
+        : null;
+      if (!workspacePath) {
+        if (!probe.ok && probe.reason === "remote_error") {
+          return { error: probe.message, status: 400 };
+        }
+        return {
+          error: `Could not resolve a working directory on ${projectHost}${probe.ok ? "" : `: ${probe.message}`}`,
+          status: 409,
+        };
+      }
+    } else {
+      // No initial path supplied: ask the code daemon to create a fresh scratch
+      // workspace under its configured WORKSPACE_ROOT, matching local default-
+      // project tasks. Older daemons without `create_workspace` fall back to
+      // creating a timestamped directory under `$HOME/ws` via `exec`.
+      const created = await requestRemoteExec({
+        userId: args.userId,
+        agentHost: projectHost,
+        action: "create_workspace",
+        args: {},
+        timeoutMs: 5_000,
+      });
+      if (created.ok) {
+        workspacePath = normalizeOptionalString(
+          (created.result as { workspace?: unknown } | null)?.workspace,
+        );
+      } else if (
+        created.reason === "remote_error" &&
+        created.message.includes("unknown action")
+      ) {
+        const now = new Date();
+        const formatted = now.toLocaleString("sv-SE", {
+          timeZone: "Asia/Shanghai",
+          hour12: false,
+        });
+        const [datePart = "1970-01-01", timePart = "00:00:00"] = formatted.split(" ");
+        const runDir = `${timePart.replace(/:/g, "-")}_remote_${randomUUID().replace(/-/g, "").slice(0, 8)}`;
+        const relDir = `ws/${datePart}/${runDir}`;
+        const fallback = await requestRemoteExec({
+          userId: args.userId,
+          agentHost: projectHost,
+          action: "exec",
+          args: {
+            command: "sh",
+            args: ["-c", `d="$PWD/${relDir}"; mkdir -p "$d" && cd "$d" && pwd`],
+            timeoutMs: 2_000,
+          },
+          timeoutMs: 5_000,
+        });
+        let fallbackError = !fallback.ok ? fallback.message : "";
+        if (fallback.ok) {
+          const result = fallback.result as {
+            status?: unknown;
+            stdoutTail?: unknown;
+            stderrTail?: unknown;
+            error?: unknown;
+            workspace?: unknown;
+          } | null;
+          if (result?.status === "completed") {
+            workspacePath = normalizeOptionalString(result.stdoutTail);
+          } else {
+            const detail =
+              normalizeOptionalString(result?.error) ??
+              normalizeOptionalString(result?.stderrTail) ??
+              "";
+            // Older Windows daemons lack both `create_workspace` and `sh`; keep
+            // them working by falling back to their reported home directory.
+            if (/ENOENT/i.test(detail)) {
+              workspacePath = normalizeOptionalString(result?.workspace);
+            }
+            if (!workspacePath) {
+              fallbackError = detail || "command failed";
+            }
+          }
+        }
+        if (!workspacePath) {
+          return {
+            error: `Could not create a temporary workspace on ${projectHost}${fallbackError ? `: ${fallbackError}` : ""}`,
+            status: 409,
+          };
+        }
+      } else {
+        return {
+          error: `Could not resolve a working directory on ${projectHost}: ${created.message}`,
+          status: 409,
+        };
+      }
+      if (!workspacePath) {
+        return {
+          error: `Could not resolve a working directory on ${projectHost}`,
+          status: 409,
+        };
+      }
     }
   }
   // A non-git directory is its own root: the remote_* tools are jailed to it.

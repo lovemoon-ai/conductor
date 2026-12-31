@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 import { getActiveSubscriptionUser } from "@/lib/auth/middleware";
 import { db } from "@/lib/db";
 import { realtimeHub } from "@/lib/realtime/hub";
+import { requestRemoteExec } from "@/lib/realtime/remote-exec";
 import { createAndDispatchAiTask } from "@/lib/tasks/create-ai-task";
 import { serializeTaskResponse } from "@/lib/tasks/serialization";
 import {
@@ -107,6 +108,39 @@ const parseJsonField = (
     raw,
     value: parseJsonObject(raw),
   };
+};
+
+const isAbsoluteOrHomePath = (value: string): boolean =>
+  value === "~" ||
+  value.startsWith("~/") ||
+  value.startsWith("~\\") ||
+  value.startsWith("/") ||
+  /^[a-zA-Z]:[\\/]/.test(value) ||
+  value.startsWith("\\\\");
+
+const parseRequestedAiCwd = (
+  launchConfig: JsonObject | null,
+): { cwd: string | null } | { error: string; status: number } => {
+  if (!launchConfig || !hasOwn(launchConfig, "cwd") || launchConfig.cwd == null) {
+    return { cwd: null };
+  }
+  if (typeof launchConfig.cwd !== "string") {
+    return { error: "launch_config.cwd must be a string", status: 400 };
+  }
+  const trimmed = launchConfig.cwd.trim();
+  if (!trimmed) {
+    return { cwd: null };
+  }
+  if (trimmed.includes("\0")) {
+    return { error: "launch_config.cwd contains invalid characters", status: 400 };
+  }
+  if (!isAbsoluteOrHomePath(trimmed)) {
+    return {
+      error: "launch_config.cwd must be an absolute path or start with ~",
+      status: 400,
+    };
+  }
+  return { cwd: trimmed };
 };
 
 // Card previews only need the latest non-empty user + assistant message per
@@ -620,6 +654,14 @@ export async function POST(request: NextRequest) {
       );
     }
   }
+  const launchConfigField = parseJsonField(normalizedBody, "launch_config", "launchConfig");
+  if (
+    launchConfigField.hasField &&
+    launchConfigField.raw != null &&
+    launchConfigField.value === null
+  ) {
+    return NextResponse.json({ error: "launch_config must be an object" }, { status: 400 });
+  }
   // RFC 0041: the AI runs on a global backend daemon while the code stays on
   // this project's daemon. Re-file the task on a project bound to the AI
   // daemon (or the default project) and show it under this one; everything
@@ -633,12 +675,18 @@ export async function POST(request: NextRequest) {
   }
   let globalMount: GlobalBackendMount | null = null;
   if (globalBackendRequest) {
-    const requestedLaunchConfig = parseJsonField(normalizedBody, "launch_config", "launchConfig").value;
+    const requestedLaunchConfig = launchConfigField.value;
     if (normalizeTaskType(readBodyField(normalizedBody, "task_type", "taskType")) !== "ai_task") {
       return NextResponse.json({ error: "global_backend is only supported for ai_task" }, { status: 400 });
     }
     if (readBodyField(normalizedBody, "agents", "agents") != null) {
       return NextResponse.json({ error: "global_backend does not support agent groups" }, { status: 409 });
+    }
+    const requestedGlobalCwd = !normalizeOptionalString((project as { workspacePath?: string | null }).workspacePath)
+      ? parseRequestedAiCwd(requestedLaunchConfig)
+      : { cwd: null };
+    if ("error" in requestedGlobalCwd) {
+      return NextResponse.json({ error: requestedGlobalCwd.error }, { status: requestedGlobalCwd.status });
     }
     const resolvedMount = await resolveGlobalBackendMount({
       userId: user.id,
@@ -648,6 +696,7 @@ export async function POST(request: NextRequest) {
       worktree: isTaskWorktreeRequested(requestedLaunchConfig),
       connectedAgents: realtimeHub.getAgentsForUser(user.id) as ConnectedAgent[],
       codeHost: normalizeOptionalString(readBodyField(normalizedBody, "agent_host", "agentHost")),
+      requestedCwd: requestedGlobalCwd.cwd,
     });
     if ("error" in resolvedMount) {
       return NextResponse.json({ error: resolvedMount.error }, { status: resolvedMount.status });
@@ -758,22 +807,23 @@ export async function POST(request: NextRequest) {
   if (agentGroupPlan && "error" in agentGroupPlan) {
     return NextResponse.json({ error: agentGroupPlan.error }, { status: 400 });
   }
-  const launchConfigField = parseJsonField(normalizedBody, "launch_config", "launchConfig");
-  if (
-    launchConfigField.hasField &&
-    launchConfigField.raw != null &&
-    launchConfigField.value === null
-  ) {
-    return NextResponse.json({ error: "launch_config must be an object" }, { status: 400 });
-  }
   let launchConfig = launchConfigField.value;
   if (globalMount && launchConfig) {
-    // Consumed above: the worktree belongs on the code's daemon, so the AI
-    // daemon must not create one locally.
+    // Consumed above: worktree and initial cwd belong on the code's daemon, so
+    // the AI daemon must not apply them locally.
     launchConfig = { ...launchConfig };
     delete launchConfig.worktree;
     delete launchConfig.createWorktree;
     delete launchConfig.create_worktree;
+    delete launchConfig.cwd;
+  }
+  let requestedUnboundAiCwd: string | null = null;
+  if (taskType === "ai_task" && !projectWorkspacePath) {
+    const parsedCwd = parseRequestedAiCwd(launchConfig);
+    if ("error" in parsedCwd) {
+      return NextResponse.json({ error: parsedCwd.error }, { status: parsedCwd.status });
+    }
+    requestedUnboundAiCwd = parsedCwd.cwd;
   }
   const worktreeRequested = isTaskWorktreeRequested(launchConfig);
   if (taskType === "pty_task" && worktreeRequested) {
@@ -876,6 +926,10 @@ export async function POST(request: NextRequest) {
     } else {
       if (projectWorkspacePath) {
         aiLaunchConfig.cwd = projectWorkspacePath;
+      } else if (requestedUnboundAiCwd) {
+        aiLaunchConfig.cwd = requestedUnboundAiCwd;
+      } else if (hasOwn(aiLaunchConfig, "cwd")) {
+        delete aiLaunchConfig.cwd;
       }
       if (projectWorktreeBranch) {
         aiLaunchConfig.worktreeBranch = projectWorktreeBranch;
@@ -988,6 +1042,37 @@ export async function POST(request: NextRequest) {
         },
         { status: 503 },
       );
+    }
+    // Validate and canonicalize an explicit initial path for an unbound default
+    // project task on the chosen daemon before creating the task record.
+    if (
+      !globalMount &&
+      !projectWorkspacePath &&
+      requestedUnboundAiCwd &&
+      selectedAgent.capabilities.includes("remote_exec")
+    ) {
+      const probe = await requestRemoteExec({
+        userId: user.id,
+        agentHost,
+        action: "exec",
+        args: { command: "pwd", workspace: requestedUnboundAiCwd, timeoutMs: 2_000 },
+        timeoutMs: 5_000,
+      });
+      const resolvedWorkspace = probe.ok
+        ? normalizeOptionalString((probe.result as { workspace?: unknown } | null)?.workspace)
+        : null;
+      if (!resolvedWorkspace) {
+        const isPathError = !probe.ok && probe.reason === "remote_error";
+        return NextResponse.json(
+          {
+            error: isPathError
+              ? probe.message
+              : `Could not validate working directory on ${agentHost}${probe.ok ? "" : `: ${probe.message}`}`,
+          },
+          { status: isPathError ? 400 : 409 },
+        );
+      }
+      launchConfig = { ...(launchConfig ?? {}), cwd: resolvedWorkspace };
     }
   }
 
