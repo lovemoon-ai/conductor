@@ -18,6 +18,26 @@ the changesets per-package output, so the root file's entries match what
 npm consumers see in the package tarballs.
 This project follows [Semantic Versioning](https://semver.org/) where practical.
 
+## [0.18.5] - 2027-01-01
+
+### Released packages
+
+- `@love-moon/conductor-cli` `0.18.5`
+- `@love-moon/conductor-sdk` `0.18.5`
+- `@love-moon/ai-sdk` `0.18.5`
+- `@love-moon/app-sdk` `0.18.5`
+- `@love-moon/chat-web` `0.18.5`
+
+### Changes
+
+### Patch Changes
+
+- 968f9c7: Support image input on the Antigravity CLI (`agy`) backend instead of failing the turn with "agy does not support image input".
+- 39144fa: `conductor task create --cwd <dir>` sets the initial working directory on the daemon for Default project tasks, matching the new "Initial path" field in the web Create Task dialog.
+- Updated dependencies [968f9c7]
+  - @love-moon/ai-sdk@0.18.5
+  - @love-moon/conductor-sdk@0.18.5
+
 ## [0.18.4] - 2026-12-30
 
 ### Released packages

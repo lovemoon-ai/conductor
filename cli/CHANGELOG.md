@@ -1,5 +1,15 @@
 # @love-moon/conductor-cli
 
+## 0.18.5
+
+### Patch Changes
+
+- 968f9c7: Support image input on the Antigravity CLI (`agy`) backend instead of failing the turn with "agy does not support image input".
+- 39144fa: `conductor task create --cwd <dir>` sets the initial working directory on the daemon for Default project tasks, matching the new "Initial path" field in the web Create Task dialog.
+- Updated dependencies [968f9c7]
+  - @love-moon/ai-sdk@0.18.5
+  - @love-moon/conductor-sdk@0.18.5
+
 ## 0.18.4
 
 ### Patch Changes

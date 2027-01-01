@@ -1,5 +1,11 @@
 # @love-moon/ai-sdk
 
+## 0.18.5
+
+### Patch Changes
+
+- 968f9c7: Support image input on the Antigravity CLI (`agy`) backend instead of failing the turn with "agy does not support image input".
+
 ## 0.18.4
 
 ### Patch Changes
