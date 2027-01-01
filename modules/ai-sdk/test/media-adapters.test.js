@@ -33,7 +33,7 @@ function fixtureMedia() {
 
 test("documents image support for every built-in provider variant", () => {
   assert.deepEqual(PROVIDER_MEDIA_CAPABILITIES, {
-    "agy-cli": { image: "unsupported" },
+    "agy-cli": { image: "native" },
     "chat-web-session": { image: "unsupported" },
     "claude-agent-sdk": { image: "native" },
     "codex-app-server": { image: "native" },
