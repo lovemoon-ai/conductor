@@ -7,12 +7,10 @@ import readline from "node:readline";
 
 import { AGY_CLI_VARIANT } from "../built-in-backends.js";
 import { appendContextFilesToPrompt } from "../context-files.js";
-import {
-  PROVIDER_MEDIA_CAPABILITIES,
-  UNSUPPORTED_MEDIA_CAPABILITIES,
-} from "../media-adapters.js";
+import { PROVIDER_MEDIA_CAPABILITIES } from "../media-adapters.js";
 import {
   assertMediaCapabilities,
+  defaultPromptForMedia,
   resolveTurnMedia,
 } from "../media-input.js";
 import {
@@ -505,7 +503,7 @@ export class AgyCliSession extends EventEmitter {
     goal: false,
     compact: true,
     clear: true,
-    media: UNSUPPORTED_MEDIA_CAPABILITIES,
+    media: PROVIDER_MEDIA_CAPABILITIES[AGY_CLI_VARIANT],
   });
 
   constructor(backend, options = {}) {
@@ -1574,8 +1572,12 @@ export class AgyCliSession extends EventEmitter {
     assertMediaCapabilities(media, this.backend, PROVIDER_MEDIA_CAPABILITIES[AGY_CLI_VARIANT]);
 
     const usedHistorySeed = this.pendingHistorySeed;
-    let effectivePrompt = this.buildPrompt(promptText);
+    let effectivePrompt =
+      this.buildPrompt(promptText) ||
+      (media.length ? this.buildPrompt(defaultPromptForMedia(media)) : "");
     effectivePrompt = appendContextFilesToPrompt(effectivePrompt, contextFiles).prompt;
+    // agy stream-json input only accepts text blocks; its read_file tool loads images by path.
+    effectivePrompt = appendContextFilesToPrompt(effectivePrompt, media).prompt;
     if (!effectivePrompt) {
       return buildEmptyTurnResult();
     }

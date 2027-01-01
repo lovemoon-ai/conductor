@@ -385,7 +385,7 @@ describe("AgyCliSession", () => {
     await session.close();
   });
 
-  it("rejects unsupported image media inputs cleanly", async () => {
+  it("passes image media to agy as readable file paths", async () => {
     const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "agy-media-"));
     const pngPath = path.join(tmpDir, "tiny.png");
     fs.writeFileSync(pngPath, Buffer.from("89504e470d0a1a0a0000000d49484452", "hex"));
@@ -396,13 +396,14 @@ describe("AgyCliSession", () => {
     });
 
     try {
-      await assert.rejects(
-        () =>
-          session.runTurn("describe", {
-            media: [{ kind: "image", path: pngPath, mimeType: "image/png" }],
-          }),
-        (err) => err?.reason === "unsupported_media",
-      );
+      const media = [{ kind: "image", path: pngPath, mimeType: "image/png" }];
+      const result = await session.runTurn("describe", { media });
+      assert.match(result.text, /describe/);
+      assert.ok(result.text.includes(`Path: ${pngPath}`));
+
+      const imageOnly = await session.runTurn("", { media });
+      assert.match(imageOnly.text, /Analyze the attached images\./);
+      assert.ok(imageOnly.text.includes(`Path: ${pngPath}`));
     } finally {
       await session.close();
       await fsp.rm(tmpDir, { recursive: true, force: true });
