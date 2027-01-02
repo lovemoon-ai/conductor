@@ -18,6 +18,25 @@ the changesets per-package output, so the root file's entries match what
 npm consumers see in the package tarballs.
 This project follows [Semantic Versioning](https://semver.org/) where practical.
 
+## [0.18.6] - 2027-01-02
+
+### Released packages
+
+- `@love-moon/conductor-cli` `0.18.6`
+- `@love-moon/conductor-sdk` `0.18.6`
+- `@love-moon/ai-sdk` `0.18.6`
+- `@love-moon/app-sdk` `0.18.6`
+- `@love-moon/chat-web` `0.18.6`
+
+### Changes
+
+### Patch Changes
+
+- 47eabdd: Stop killing `agy`, `claude`, `codex` and `kimi` turns that are quiet because a tool is still running: a turn now times out only when it is silent and no tool is pending. `agy` and Kimi Code, which hold back output while they wait, are checked through their own session logs, and replies `agy` holds back are delivered right away. `codex exec` turns no longer have a fixed 12-minute limit.
+- Updated dependencies [47eabdd]
+  - @love-moon/ai-sdk@0.18.6
+  - @love-moon/conductor-sdk@0.18.6
+
 ## [0.18.5] - 2027-01-01
 
 ### Released packages
