@@ -596,6 +596,10 @@ export class KimiCliSession extends EventEmitter {
         if (settled) {
           return;
         }
+        // A pending tool means the turn is waiting, not dead; a dead process settles the turn on exit.
+        if (this.currentTurn?.activeTools?.size) {
+          this.touchTurnActivity();
+        }
         const activityNow = this.now();
         const latestActivityAt =
           Number.isFinite(this.currentTurnActivityAt) && this.currentTurnActivityAt > 0

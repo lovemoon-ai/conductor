@@ -741,6 +741,10 @@ export class ClaudeAgentSdkSession extends EventEmitter {
         if (settled) {
           return;
         }
+        // A pending tool means the turn is waiting, not dead; a dead process settles the turn on exit.
+        if (this.currentTurn?.activeTools?.size || this.liveQuery?.backgroundTurn?.activeTools?.size) {
+          this.touchTurnActivity();
+        }
         const activityNow = this.now();
         const latestActivityAt =
           Number.isFinite(this.currentTurnActivityAt) && this.currentTurnActivityAt > 0
@@ -958,6 +962,7 @@ export class ClaudeAgentSdkSession extends EventEmitter {
   }
 
   async handleSdkMessage(message, currentTurn, { onProgress }) {
+    this.touchTurnActivity();
     currentTurn.items.push(message);
     switch (message?.type) {
       case "system": {

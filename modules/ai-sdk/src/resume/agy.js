@@ -33,7 +33,7 @@ export function buildCliArgs(sessionId) {
   return ["--conversation", normalizedSessionId];
 }
 
-function resolveAgyAppDataDir(options = {}) {
+export function resolveAgyAppDataDir(options = {}) {
   const explicit =
     options.agyAppDataDir ||
     options.env?.AGY_APP_DATA_DIR ||
