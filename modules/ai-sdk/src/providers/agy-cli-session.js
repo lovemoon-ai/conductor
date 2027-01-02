@@ -13,6 +13,7 @@ import {
   defaultPromptForMedia,
   resolveTurnMedia,
 } from "../media-input.js";
+import { resolveAgyAppDataDir } from "../resume/agy.js";
 import {
   emitLog,
   extractLongFlagFromCommandLine,
@@ -30,6 +31,7 @@ import {
 const DEFAULT_TURN_DEADLINE_MS = 12 * 60 * 1000;
 const MIN_TURN_DEADLINE_MS = 30 * 1000;
 const MAX_TURN_DEADLINE_MS = 30 * 60 * 1000;
+const SILENT_TURN_PROBE_MS = 30 * 1000;
 const DEFAULT_AGY_COMMAND = "agy";
 const IDLE_STDIN_GRACE_MS = 400;
 const SIGTERM_GRACE_MS = 800;
@@ -577,6 +579,7 @@ export class AgyCliSession extends EventEmitter {
     this.lastReplyTarget = "";
     this.lastCumulativeUsage = null;
     this.lastTurnUsage = null;
+    this.silentTurnProbeMs = SILENT_TURN_PROBE_MS;
     this.turnDeadlineMs = getBoundedEnvInt(
       "CONDUCTOR_TURN_DEADLINE_MS",
       DEFAULT_TURN_DEADLINE_MS,
@@ -1019,6 +1022,66 @@ export class AgyCliSession extends EventEmitter {
     }
   }
 
+  /**
+   * While a background task (timer, long command) is pending, agy keeps the
+   * turn open and holds back stdout, but still appends every step to its
+   * on-disk transcript. Read it to see what a silent turn is doing and to
+   * deliver replies that stdout has not released yet.
+   */
+  async syncTurnFromTranscript(turn) {
+    if (turn.settled || !this.sessionId || turn.firstStepIndex === undefined) {
+      return;
+    }
+    const transcriptPath = path.join(
+      resolveAgyAppDataDir({ env: this.buildChildEnv() }),
+      "brain",
+      this.sessionId,
+      ".system_generated",
+      "logs",
+      "transcript_full.jsonl",
+    );
+    let raw;
+    try {
+      const { mtimeMs } = await fs.promises.stat(transcriptPath);
+      if (mtimeMs === turn.transcriptMtimeMs) {
+        return;
+      }
+      raw = await fs.promises.readFile(transcriptPath, "utf8");
+      turn.transcriptMtimeMs = mtimeMs;
+      turn.lastActivityAt = Math.max(turn.lastActivityAt, mtimeMs);
+    } catch {
+      return;
+    }
+    for (const line of raw.split("\n")) {
+      let step;
+      try {
+        step = JSON.parse(line);
+      } catch {
+        continue; // blank or partially written line
+      }
+      const stepKey = `idx:${step?.step_index}`;
+      if (
+        step?.type !== "PLANNER_RESPONSE" ||
+        step.status !== "DONE" ||
+        typeof step.content !== "string" ||
+        !(step.step_index > turn.firstStepIndex) ||
+        turn.emittedStepKeys.has(stepKey) ||
+        turn.stepTextByIndex.has(stepKey)
+      ) {
+        continue;
+      }
+      await this.handleStepUpdateEvent(
+        {
+          step_index: step.step_index,
+          state: "DONE",
+          step_type: "agent_response",
+          text_delta: step.content,
+        },
+        turn,
+      );
+    }
+  }
+
   handleUnexpectedChildExit(turn, code, signal, stderrTail) {
     if (turn.settled) {
       return;
@@ -1150,6 +1213,9 @@ export class AgyCliSession extends EventEmitter {
     }
 
     const hasExplicitIndex = Number.isInteger(step.step_index) && step.step_index >= 0;
+    if (hasExplicitIndex) {
+      turn.firstStepIndex ??= step.step_index;
+    }
     const state = String(step.state || "").trim().toUpperCase();
     const stepType = String(step.step_type || "").trim().toLowerCase();
 
@@ -1212,6 +1278,7 @@ export class AgyCliSession extends EventEmitter {
             turn.emittedStepKeys.add(stepKey);
             turn.emittedAssistantMessage = true;
             turn.lastEmittedText = combined;
+            turn.allEmittedText += combined;
             const preview = sanitizeForLog(combined.slice(0, 240), 120) || undefined;
             await this.emitWorkingStatus(
               {
@@ -1358,7 +1425,10 @@ export class AgyCliSession extends EventEmitter {
     if (
       !turn.suppressReply &&
       responseText &&
-      (!turn.emittedAssistantMessage || responseText.trim() !== turn.lastEmittedText.trim())
+      (!turn.emittedAssistantMessage ||
+        (responseText.trim() !== turn.lastEmittedText.trim() &&
+          // A turn with several replies reports all of them joined together.
+          responseText.replace(/\s+/g, "") !== turn.allEmittedText.replace(/\s+/g, "")))
     ) {
       turn.emittedAssistantMessage = true;
       turn.lastEmittedText = responseText;
@@ -1603,6 +1673,7 @@ export class AgyCliSession extends EventEmitter {
       procState: null,
       fullText: "",
       lastEmittedText: "",
+      allEmittedText: "",
       stepTextByIndex: new Map(),
       stepPreviewByIndex: new Map(),
       emittedStepKeys: new Set(),
@@ -1647,12 +1718,21 @@ export class AgyCliSession extends EventEmitter {
         return;
       }
       const idleMs = Math.max(0, Date.now() - currentTurn.lastActivityAt);
-      const waitMs = Math.max(1, this.turnDeadlineMs - idleMs);
+      const remainingMs = this.turnDeadlineMs - idleMs;
+      const waitMs =
+        remainingMs > 0 ? Math.min(remainingMs, this.silentTurnProbeMs) : this.silentTurnProbeMs;
       timeoutId = setTimeout(() => {
         if (currentTurn.settled) {
           return;
         }
-        if (Date.now() - currentTurn.lastActivityAt < this.turnDeadlineMs) {
+        const silentMs = Date.now() - currentTurn.lastActivityAt;
+        if (silentMs >= this.silentTurnProbeMs) {
+          currentTurn.notificationQueue = currentTurn.notificationQueue
+            .then(() => this.syncTurnFromTranscript(currentTurn))
+            .catch((error) => this.trace(`transcript sync failed: ${sanitizeForLog(error?.message, 200)}`));
+        }
+        // A pending tool means agy is waiting, not dead; a dead child settles the turn on exit.
+        if (silentMs < this.turnDeadlineMs || currentTurn.activeTools?.size) {
           scheduleTurnDeadline();
           return;
         }
@@ -1660,11 +1740,8 @@ export class AgyCliSession extends EventEmitter {
         if (timedOutProc && this.proc === timedOutProc) {
           this.proc = null;
         }
-        const activeTools = currentTurn.activeTools
-          ? [...currentTurn.activeTools.values()].map((t) => t.name).join(",")
-          : "";
         this.trace(
-          `error: turn timed out after ${this.turnDeadlineMs}ms pid=${currentTurn.child?.pid ?? "none"}${activeTools ? ` activeTools=${activeTools}` : ""}`,
+          `error: turn timed out after ${this.turnDeadlineMs}ms pid=${currentTurn.child?.pid ?? "none"}`,
         );
         if (timedOutProc) {
           void this.terminateProc(timedOutProc, { stdinGraceMs: 0 });

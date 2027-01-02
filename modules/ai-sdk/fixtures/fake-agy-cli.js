@@ -2,6 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 import readline from "node:readline";
 
 const args = process.argv.slice(2);
@@ -275,6 +276,46 @@ async function handlePrompt(promptText) {
           cache_read_tokens: cumulativeCacheRead,
           total_tokens: cumulativeInput + cumulativeOutput,
         },
+      },
+    });
+    return;
+  }
+
+  // Like the real CLI: a pending timer holds back stdout while the transcript on disk keeps growing.
+  if (promptText.includes("[background-timer]")) {
+    const userStep = stepIndex - 1;
+    const step = (fields) =>
+      emit({ event: "step_update", step_update: { conversation_id: conversationId, ...fields } });
+    const logsDir = path.join(
+      process.env.AGY_APP_DATA_DIR,
+      "brain",
+      conversationId,
+      ".system_generated",
+      "logs",
+    );
+    fs.mkdirSync(logsDir, { recursive: true });
+    const rows = [
+      { step_index: userStep - 1, type: "PLANNER_RESPONSE", status: "DONE", content: "OLD TURN" },
+      { step_index: userStep, type: "USER_INPUT", status: "DONE", content: promptText },
+      { step_index: userStep + 2, type: "PLANNER_RESPONSE", status: "DONE", content: "EARLY ANSWER" },
+    ];
+    step({ step_index: userStep + 1, state: "ACTIVE", step_type: "tool", tool_name: "schedule" });
+    fs.writeFileSync(
+      path.join(logsDir, "transcript_full.jsonl"),
+      rows.map((row) => `${JSON.stringify(row)}\n`).join(""),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    step({ step_index: userStep + 1, state: "DONE", step_type: "tool", tool_name: "schedule" });
+    step({ step_index: userStep + 2, state: "DONE", step_type: "agent_response", text_delta: "EARLY ANSWER\n" });
+    step({ step_index: userStep + 3, state: "DONE", step_type: "agent_response", text_delta: "TIMER FIRED\n" });
+    stepIndex = userStep + 4;
+    emit({
+      event: "result",
+      result: {
+        conversation_id: conversationId,
+        status: "SUCCESS",
+        response: "EARLY ANSWER\nTIMER FIRED\n",
+        num_turns: numTurns,
       },
     });
     return;

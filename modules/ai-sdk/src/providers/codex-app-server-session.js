@@ -937,6 +937,10 @@ export class CodexAppServerSession extends EventEmitter {
         if (settled) {
           return;
         }
+        // A pending tool means the turn is waiting, not dead; a dead process settles the turn on exit.
+        if (this.currentTurn?.activeTools?.size) {
+          this.touchTurnActivity();
+        }
         const activityNow = this.now();
         const latestActivityAt =
           Number.isFinite(this.currentTurnActivityAt) && this.currentTurnActivityAt > 0
@@ -1086,12 +1090,12 @@ export class CodexAppServerSession extends EventEmitter {
     if (this.closeRequested) {
       return;
     }
+    this.touchTurnActivity();
     // Multi-agent mode streams spawned sub-agent threads over this connection.
     // Only our own thread may drive turn/message state: a sub-agent's
     // turn/completed must not end the parent turn and drop its final answer.
     const threadId = typeof params?.threadId === "string" ? params.threadId.trim() : "";
     if (threadId && this.sessionId && threadId !== this.sessionId) {
-      this.touchTurnActivity();
       if (method === "turn/started" && typeof params?.turn?.id === "string") {
         this.subThreadTurnIds.set(threadId, params.turn.id);
       } else if (method === "thread/tokenUsage/updated") {

@@ -270,6 +270,61 @@ function resolveKimiCodeHome(homeDir, options = {}) {
     : path.join(homeDir, ".kimi-code");
 }
 
+/**
+ * Directory of the session a live Kimi Code process owns, found by its
+ * `presence/<pid>-*.json`. Files older than `startedAtMs` were left behind by a
+ * crashed process whose pid got reused.
+ */
+export async function findRunningKimiCodeSession(pid, startedAtMs, options = {}) {
+  const sessionsDir = path.join(resolveKimiCodeHome(resolveHomeDir(options), options), "sessions");
+  const listDir = (dir) => fsp.readdir(dir).catch(() => []);
+  for (const workDir of await listDir(sessionsDir)) {
+    for (const sessionId of await listDir(path.join(sessionsDir, workDir))) {
+      const sessionPath = path.join(sessionsDir, workDir, sessionId);
+      for (const name of await listDir(path.join(sessionPath, "presence"))) {
+        if (!name.startsWith(`${pid}-`)) {
+          continue;
+        }
+        const stat = await fsp.stat(path.join(sessionPath, "presence", name)).catch(() => null);
+        if (stat && stat.mtimeMs >= startedAtMs) {
+          return sessionPath;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Tool calls of the latest prompt in a Kimi Code session, and when its log was
+ * last written. `calls` is empty when the log has not changed since `knownMtimeMs`.
+ */
+export async function readKimiCodeToolCalls(sessionPath, knownMtimeMs = 0) {
+  const wirePath = path.join(sessionPath, "agents", "main", "wire.jsonl");
+  const { mtimeMs } = await fsp.stat(wirePath);
+  if (mtimeMs === knownMtimeMs) {
+    return { mtimeMs, calls: [] };
+  }
+  const calls = new Map();
+  for (const line of (await fsp.readFile(wirePath, "utf8")).split("\n")) {
+    let record;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      continue; // blank or partially written line
+    }
+    const event = record?.event;
+    if (record?.type === "turn.prompt") {
+      calls.clear();
+    } else if (event?.type === "tool.call") {
+      calls.set(event.toolCallId, { id: event.toolCallId, name: event.name, args: event.args, done: false });
+    } else if (event?.type === "tool.result" && calls.has(event.toolCallId)) {
+      calls.get(event.toolCallId).done = true;
+    }
+  }
+  return { mtimeMs, calls: [...calls.values()] };
+}
+
 async function findKimiCodeSession(kimiCodeHome, sessionId) {
   const sessionsDir = path.join(kimiCodeHome, "sessions");
   const indexed = await findIndexedKimiCodeSession(kimiCodeHome, sessionsDir, sessionId);

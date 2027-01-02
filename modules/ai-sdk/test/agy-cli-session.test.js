@@ -385,6 +385,53 @@ describe("AgyCliSession", () => {
     await session.close();
   });
 
+  it("keeps waiting on a pending background tool and delivers the held-back reply early", async () => {
+    const appDataDir = await fsp.mkdtemp(path.join(os.tmpdir(), "agy-data-"));
+    const session = new AgyCliSession("agy", {
+      cwd: process.cwd(),
+      commandLine: FAKE_COMMAND,
+      env: { AGY_APP_DATA_DIR: appDataDir },
+      logger,
+    });
+    await session.runTurn("warm up");
+    session.turnDeadlineMs = 200;
+    session.silentTurnProbeMs = 50;
+    const messages = [];
+    session.on("assistant_message", ({ text }) => {
+      messages.push({ text: text.trim(), tool: session.getCurrentTurnStatus()?.active_tool?.name });
+    });
+
+    try {
+      await session.runTurn("[background-timer]");
+      assert.deepEqual(messages, [
+        { text: "EARLY ANSWER", tool: "schedule" },
+        { text: "TIMER FIRED", tool: undefined },
+      ]);
+    } finally {
+      await session.close();
+      await fsp.rm(appDataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("times out a silent turn that has no pending tool", async () => {
+    const session = new AgyCliSession("agy", {
+      cwd: process.cwd(),
+      commandLine: FAKE_COMMAND,
+      logger,
+    });
+    try {
+      await session.runTurn("warm up");
+      session.turnDeadlineMs = 200;
+      session.silentTurnProbeMs = 50;
+      await assert.rejects(
+        () => session.runTurn("[hang]"),
+        (err) => err?.reason === "turn_timeout",
+      );
+    } finally {
+      await session.close();
+    }
+  });
+
   it("passes image media to agy as readable file paths", async () => {
     const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "agy-media-"));
     const pngPath = path.join(tmpDir, "tiny.png");

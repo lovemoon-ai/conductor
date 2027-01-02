@@ -8,6 +8,7 @@ import readline from "node:readline";
 import { KIMI_CLI_PRINT_VARIANT as KIMI_PRINT_PROVIDER_VARIANT } from "../built-in-backends.js";
 import { appendContextFilesToPrompt } from "../context-files.js";
 import { assertKimiClearReply } from "./kimi-slash-commands.js";
+import { findRunningKimiCodeSession, readKimiCodeToolCalls } from "../resume/kimi.js";
 import {
   PROVIDER_MEDIA_CAPABILITIES,
   UNSUPPORTED_MEDIA_CAPABILITIES,
@@ -31,6 +32,7 @@ import {
   withActiveTool,
 } from "../shared.js";
 
+const SILENT_TURN_PROBE_MS = 30 * 1000;
 const DEFAULT_TURN_DEADLINE_MS = 12 * 60 * 1000;
 const MIN_TURN_DEADLINE_MS = 30 * 1000;
 const MAX_TURN_DEADLINE_MS = 30 * 60 * 1000;
@@ -249,6 +251,7 @@ export class KimiPrintSession extends EventEmitter {
     this.workingStatusHandler = null;
     this.activeReplyTarget = "";
     this.lastReplyTarget = "";
+    this.silentTurnProbeMs = SILENT_TURN_PROBE_MS;
     this.turnDeadlineMs = getBoundedEnvInt(
       "CONDUCTOR_TURN_DEADLINE_MS",
       DEFAULT_TURN_DEADLINE_MS,
@@ -622,6 +625,36 @@ export class KimiPrintSession extends EventEmitter {
     };
   }
 
+  /**
+   * `kimi -p` prints a tool call only once the tool has finished, but logs it
+   * to its session directory right away. Returns when that log was last written.
+   */
+  async syncToolsFromSessionLog(turn) {
+    if (this.cliMode !== "prompt") {
+      return 0;
+    }
+    try {
+      turn.sessionPath ||= await findRunningKimiCodeSession(turn.child.pid, turn.startedAtMs, {
+        env: this.env,
+      });
+      if (!turn.sessionPath) {
+        return 0;
+      }
+      const { mtimeMs, calls } = await readKimiCodeToolCalls(turn.sessionPath, turn.sessionLogMtimeMs);
+      turn.sessionLogMtimeMs = mtimeMs;
+      for (const call of calls) {
+        if (call.done) {
+          noteToolFinished(turn, call.id);
+        } else {
+          noteToolStarted(turn, call.id, call.name, call.args);
+        }
+      }
+      return mtimeMs;
+    } catch {
+      return 0;
+    }
+  }
+
   async runTurn(promptText, { useInitialImages = false, media: mediaInput, contextFiles, onProgress = null, jsonSchema = null, suppressReply = false } = {}) {
     if (this.closeRequested || this.closed) {
       throw this.createSessionClosedError();
@@ -659,6 +692,7 @@ export class KimiPrintSession extends EventEmitter {
 
     const currentTurn = {
       child: null,
+      startedAtMs: Date.now(),
       fullText: "",
       items: [],
       stderrTail: [],
@@ -729,14 +763,24 @@ export class KimiPrintSession extends EventEmitter {
             return;
           }
           const idleMs = Math.max(0, Date.now() - lastActivityAt);
-          const waitMs = Math.max(1, this.turnDeadlineMs - idleMs);
-          timeoutId = setTimeout(() => {
+          const waitMs = Math.max(1, Math.min(this.turnDeadlineMs - idleMs, this.silentTurnProbeMs));
+          timeoutId = setTimeout(async () => {
             if (currentTurn.settled) {
               return;
             }
-            // `kimi -p` stays silent while it waits for background tasks it
-            // launched; killing it on idle would kill those tasks too.
-            if (Date.now() - lastActivityAt < this.turnDeadlineMs || currentTurn.backgroundTaskLaunched) {
+            if (Date.now() - lastActivityAt >= this.silentTurnProbeMs) {
+              const loggedAt = await this.syncToolsFromSessionLog(currentTurn);
+              lastActivityAt = Math.max(lastActivityAt, loggedAt);
+              if (currentTurn.settled) {
+                return;
+              }
+            }
+            // `kimi -p` stays silent while it runs a tool or waits for background
+            // tasks it launched; killing it on idle would kill those tasks too.
+            if (currentTurn.activeTools?.size || currentTurn.backgroundTaskLaunched) {
+              noteTurnActivity();
+            }
+            if (Date.now() - lastActivityAt < this.turnDeadlineMs) {
               scheduleTurnDeadline();
               return;
             }

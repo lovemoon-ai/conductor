@@ -554,7 +554,13 @@ export class CodexExecSession extends EventEmitter {
           resolve(value);
         };
 
+        // Idle deadline: any output re-arms it, and a pending tool means codex is
+        // waiting, not dead (a dead child settles the turn on exit).
         timeoutId = setTimeout(() => {
+          if (currentTurn.activeTools?.size) {
+            timeoutId.refresh();
+            return;
+          }
           try {
             child.kill("SIGTERM");
           } catch {
@@ -572,6 +578,7 @@ export class CodexExecSession extends EventEmitter {
           if (!normalizedLine) {
             return;
           }
+          timeoutId.refresh();
           let payload = null;
           try {
             payload = JSON.parse(normalizedLine);
@@ -603,6 +610,7 @@ export class CodexExecSession extends EventEmitter {
           if (!normalizedLine.trim()) {
             return;
           }
+          timeoutId.refresh();
           currentTurn.stderrTail.push(normalizedLine);
           if (currentTurn.stderrTail.length > 20) {
             currentTurn.stderrTail.shift();
